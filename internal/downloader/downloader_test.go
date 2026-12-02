@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSplitRanges(t *testing.T) {
@@ -224,4 +225,69 @@ func parseRange(header string, total int64) (int64, int64) {
 		end, _ = strconv.ParseInt(parts[1], 10, 64)
 	}
 	return start, end
+}
+
+func TestIdleWorkersSplitSlowRange(t *testing.T) {
+	defer func(old int64) { minSplit = old }(minSplit)
+	minSplit = 1024
+	data := bytes.Repeat([]byte("0123456789abcdef"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			return
+		}
+		start, end := parseRange(r.Header.Get("Range"), int64(len(data)))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		for i := start; i <= end; i += 1024 {
+			_, _ = w.Write(data[i:min(i+1024, end+1)])
+			w.(http.Flusher).Flush()
+			if start == 0 {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "split.bin")
+	task, err := New().Download(context.Background(), srv.URL+"/split.bin", out, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(task.Ranges) <= 2 {
+		t.Fatalf("slow range was never split: %d ranges", len(task.Ranges))
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("split download bytes differ")
+	}
+}
+
+func TestLowSpaceMergeConsumesParts(t *testing.T) {
+	defer func(old func(string) (int64, bool)) { freeBytes = old }(freeBytes)
+	freeBytes = func(string) (int64, bool) { return 0, true }
+	dir := t.TempDir()
+	task := &Task{Output: filepath.Join(dir, "out.bin"), TotalSize: 6}
+	for i, s := range []string{"abc", "def"} {
+		p := filepath.Join(dir, fmt.Sprintf("part-%d", i))
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		task.Ranges = append(task.Ranges, RangeTask{Start: int64(i * 3), End: int64(i*3 + 2), Done: true, PartPath: p})
+	}
+	if err := mergeParts(task); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(task.Output); string(got) != "abcdef" {
+		t.Fatalf("merged %q", got)
+	}
+	for _, rt := range task.Ranges {
+		if _, err := os.Stat(rt.PartPath); !os.IsNotExist(err) {
+			t.Fatalf("part %s kept during low-space merge", rt.PartPath)
+		}
+	}
 }

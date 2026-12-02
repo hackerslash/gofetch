@@ -361,65 +361,132 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	return task, cleanupTask(taskPath, task)
 }
 
+// minSplit is the smallest half an idle worker will take over from a busy range.
+var minSplit int64 = 4 << 20
+
+var errRangeShrunk = errors.New("range shrunk")
+
+type scheduler struct {
+	mu       sync.Mutex
+	c        *Client
+	taskPath string
+	task     *Task
+	active   map[int]bool
+	pos      map[int]int64
+	err      error
+}
+
+// next claims an unstarted range, or splits the busiest active range in half.
+func (s *scheduler) next() int {
+	if s.err != nil {
+		return -1
+	}
+	for i, rt := range s.task.Ranges {
+		if !rt.Done && !s.active[i] {
+			s.claim(i)
+			return i
+		}
+	}
+	victim, best := -1, int64(0)
+	for i := range s.active {
+		if rem := s.task.Ranges[i].End - s.pos[i] + 1; rem > best {
+			victim, best = i, rem
+		}
+	}
+	if victim < 0 || best < 2*minSplit {
+		return -1
+	}
+	mid := s.pos[victim] + best/2
+	end := s.task.Ranges[victim].End
+	s.task.Ranges[victim].End = mid - 1
+	idx := len(s.task.Ranges)
+	part := filepath.Join(filepath.Dir(s.task.Ranges[victim].PartPath), fmt.Sprintf("part-%04d", idx))
+	_ = os.Remove(part)
+	s.task.Ranges = append(s.task.Ranges, RangeTask{Start: mid, End: end, PartPath: part})
+	s.claim(idx)
+	_ = SaveTask(s.taskPath, s.task)
+	s.c.emitProgress(s.taskPath, s.task, victim, s.snapshot(victim), false, false)
+	return idx
+}
+
+func (s *scheduler) claim(i int) {
+	rt := s.task.Ranges[i]
+	s.active[i] = true
+	s.pos[i] = rt.Start
+	if st, err := os.Stat(rt.PartPath); err == nil && st.Size() <= rt.End-rt.Start+1 {
+		s.pos[i] += st.Size()
+	}
+}
+
+func (s *scheduler) snapshot(i int) RangeTask {
+	rt := s.task.Ranges[i]
+	rt.BytesWritten = s.pos[i] - rt.Start
+	return rt
+}
+
+// reserve claims up to n bytes of range i before they are written, so a split never cuts below them.
+func (s *scheduler) reserve(i int, n int64) (int64, RangeTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if left := s.task.Ranges[i].End - s.pos[i] + 1; n > left {
+		n = left
+	}
+	s.pos[i] += n
+	return n, s.snapshot(i)
+}
+
 func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) (*Task, error) {
 	if err := os.MkdirAll(filepath.Dir(task.Output), 0o755); err != nil && filepath.Dir(task.Output) != "." {
 		return nil, err
 	}
-	for _, rt := range task.Ranges {
+	for i, rt := range task.Ranges {
 		if err := os.MkdirAll(filepath.Dir(rt.PartPath), 0o755); err != nil {
 			return nil, err
 		}
+		if _, err := os.Stat(rt.PartPath); rt.Done && err != nil {
+			task.Ranges[i].Done = false
+			task.Ranges[i].BytesWritten = 0
+		}
 	}
-	jobs := make(chan int)
-	errs := make(chan error, 1)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
+	s := &scheduler{c: c, taskPath: taskPath, task: task, active: map[int]bool{}, pos: map[int]int64{}}
 	workers := task.Workers
 	if workers < 1 {
 		workers = 1
 	}
-	for i := 0; i < workers; i++ {
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				if err := c.downloadRange(ctx, taskPath, task, idx, task.URL, &task.Ranges[idx]); err != nil {
-					select {
-					case errs <- err:
-					default:
-					}
-					continue
+			for ctx.Err() == nil {
+				s.mu.Lock()
+				idx := s.next()
+				s.mu.Unlock()
+				if idx < 0 {
+					return
 				}
-				mu.Lock()
-				task.Ranges[idx].Done = true
-				task.Ranges[idx].BytesWritten = task.Ranges[idx].End - task.Ranges[idx].Start + 1
-				c.emitProgress(taskPath, task, idx, task.Ranges[idx], true, false)
-				_ = SaveTask(taskPath, task)
-				mu.Unlock()
+				err := c.downloadRange(ctx, s, idx)
+				s.mu.Lock()
+				delete(s.active, idx)
+				if err != nil {
+					if s.err == nil {
+						s.err = err
+					}
+				} else {
+					rt := &task.Ranges[idx]
+					rt.Done = true
+					rt.BytesWritten = rt.End - rt.Start + 1
+					c.emitProgress(taskPath, task, idx, *rt, true, false)
+					_ = SaveTask(taskPath, task)
+				}
+				s.mu.Unlock()
 			}
 		}()
 	}
-	go func() {
-		defer close(jobs)
-		for i := range task.Ranges {
-			if task.Ranges[i].Done {
-				if _, err := os.Stat(task.Ranges[i].PartPath); err == nil {
-					continue
-				}
-			}
-			select {
-			case jobs <- i:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
 	wg.Wait()
-	select {
-	case err := <-errs:
+	if s.err != nil {
 		_ = SaveTask(taskPath, task)
-		return nil, err
-	default:
+		return nil, s.err
 	}
 	if err := ctx.Err(); err != nil {
 		_ = SaveTask(taskPath, task)
@@ -436,32 +503,27 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 	return task, cleanupTask(taskPath, task)
 }
 
-func (c *Client) downloadRange(ctx context.Context, taskPath string, task *Task, segment int, raw string, rt *RangeTask) error {
-	need := rt.End - rt.Start + 1
-	var have int64
-	if st, err := os.Stat(rt.PartPath); err == nil {
-		have = st.Size()
-	}
-	if have == need {
+func (c *Client) downloadRange(ctx context.Context, s *scheduler, idx int) error {
+	s.mu.Lock()
+	rt := s.task.Ranges[idx]
+	from := s.pos[idx]
+	snap := s.snapshot(idx)
+	s.mu.Unlock()
+	if from > rt.End {
 		return nil
 	}
-	if have > need {
-		have = 0
-	}
-	snapshot := *rt
-	snapshot.BytesWritten = have
-	c.emitProgress(taskPath, task, segment, snapshot, false, false)
+	c.emitProgress(s.taskPath, s.task, idx, snap, false, false)
 	mode := os.O_CREATE | os.O_WRONLY
-	if have > 0 {
+	if from > rt.Start {
 		mode |= os.O_APPEND
 	} else {
 		mode |= os.O_TRUNC
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, raw, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, s.task.URL, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rt.Start+have, rt.End))
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, rt.End))
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return err
@@ -474,20 +536,40 @@ func (c *Client) downloadRange(ctx context.Context, taskPath string, task *Task,
 	if err != nil {
 		return err
 	}
-	writer := &progressWriter{
-		writer: out,
-		onWrite: func(n int64) {
-			local := *rt
-			local.BytesWritten = have + n
-			c.emitProgress(taskPath, task, segment, local, false, false)
-		},
-	}
-	_, copyErr := io.Copy(writer, resp.Body)
+	_, copyErr := io.Copy(&rangeWriter{c: c, s: s, idx: idx, f: out}, resp.Body)
 	closeErr := out.Close()
-	if copyErr != nil {
+	if copyErr != nil && copyErr != errRangeShrunk {
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	s.mu.Lock()
+	short := s.pos[idx] != s.task.Ranges[idx].End+1
+	s.mu.Unlock()
+	if short {
+		return fmt.Errorf("range %d ended early", idx)
+	}
+	return nil
+}
+
+type rangeWriter struct {
+	c   *Client
+	s   *scheduler
+	idx int
+	f   *os.File
+}
+
+func (w *rangeWriter) Write(p []byte) (int, error) {
+	n, snap := w.s.reserve(w.idx, int64(len(p)))
+	written, err := w.f.Write(p[:n])
+	if written > 0 {
+		w.c.emitProgress(w.s.taskPath, w.s.task, w.idx, snap, false, false)
+	}
+	if err == nil && int(n) < len(p) {
+		err = errRangeShrunk
+	}
+	return written, err
 }
 
 type progressWriter struct {
