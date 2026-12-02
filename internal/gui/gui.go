@@ -211,6 +211,10 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		workers = 8
 	}
 	j := s.add("download", req.URL, out, downloader.TaskPath(req.URL, out))
+	if j == nil {
+		http.Error(w, "that file is already downloading", http.StatusConflict)
+		return
+	}
 	s.runDownload(j, func(ctx context.Context, c *downloader.Client) (*downloader.Task, error) {
 		return c.Download(ctx, req.URL, out, workers)
 	})
@@ -231,6 +235,8 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 		j = s.jobs[req.ID]
 		if j != nil && j.Status == "running" {
 			j = nil
+		} else if j != nil {
+			j.Status = "running"
 		}
 		s.mu.Unlock()
 		if j == nil {
@@ -248,6 +254,10 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j = s.add("download", t.URL, t.Output, req.TaskPath)
+		if j == nil {
+			http.Error(w, "that file is already downloading", http.StatusConflict)
+			return
+		}
 	}
 	s.mu.Lock()
 	taskPath := j.TaskPath
@@ -369,19 +379,12 @@ func (s *server) handlePause(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.Lock()
-	if j := s.jobs[id]; j != nil {
-		if j.cancel != nil {
-			j.cancel()
-		}
-		delete(s.jobs, id)
-		for i, o := range s.order {
-			if o == id {
-				s.order = append(s.order[:i], s.order[i+1:]...)
-				break
-			}
-		}
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil && j.Status == "running" {
+		http.Error(w, "stop it before clearing it", http.StatusConflict)
+		return
 	}
-	s.mu.Unlock()
+	s.drop(id)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -412,14 +415,33 @@ func (s *server) handleDiscard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+// add registers a running job, or returns nil if another run already owns taskPath.
 func (s *server) add(kind, raw, output, taskPath string) *job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for id, old := range s.jobs {
+		if taskPath != "" && old.TaskPath == taskPath {
+			if old.Status == "running" {
+				return nil
+			}
+			s.drop(id)
+		}
+	}
 	s.nextID++
 	j := &job{ID: fmt.Sprint(s.nextID), Kind: kind, URL: raw, Output: output, TaskPath: taskPath, Status: "running", Started: time.Now()}
 	s.jobs[j.ID] = j
 	s.order = append([]string{j.ID}, s.order...)
 	return j
+}
+
+func (s *server) drop(id string) {
+	delete(s.jobs, id)
+	for i, o := range s.order {
+		if o == id {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
 }
 
 func (s *server) finish(j *job, ctx context.Context, err error) {

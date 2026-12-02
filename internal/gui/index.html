@@ -176,7 +176,7 @@ function actions(j) {
   const b = [];
   if (j.status === "running") b.push(`<button data-act="pause" data-id="${j.id}">${j.kind === "download" ? "Pause" : "Stop"}</button>`);
   if (j.kind === "download" && (j.status === "paused" || j.status === "error")) b.push(`<button data-act="resume" data-id="${j.id}">Resume</button>`);
-  b.push(`<button data-act="remove" data-id="${j.id}">${j.status === "running" ? "Cancel" : "Clear"}</button>`);
+  if (j.status !== "running") b.push(`<button data-act="remove" data-id="${j.id}">Clear</button>`);
   return `<div class="actions">${b.join("")}</div>`;
 }
 
