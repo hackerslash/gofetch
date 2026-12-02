@@ -17,7 +17,10 @@ Gofetch downloads files over HTTP with several concurrent workers, splitting the
 
 - Concurrent downloads with a configurable worker count
 - Segmented `Range` downloads when the server supports byte ranges
+- Idle workers split the slowest remaining part so the last stragglers finish faster
+- Low-disk merge: parts are deleted as they are joined when free space is short
 - Live terminal UI with total progress, per-segment progress and speed
+- Browser GUI (`gofetch gui`) for downloads, mirroring and benchmarks
 - Pause with `p` or `Ctrl+C`, resume later from the printed task file
 - Temp `.task` and part files live in the OS temp dir and are removed on success
 - Batch downloads from a URL list file
@@ -42,6 +45,7 @@ gofetch resume <path/to/id.task>                           # continue a paused d
 gofetch mirror https://example.com --depth 2 --workers 8 --output mirror
 gofetch bench https://mirror1.example/file https://mirror2.example/file --samples 3
 gofetch clean                                              # delete all paused download state
+gofetch gui                                                # open the browser GUI on 127.0.0.1
 ```
 
 | Command | Flags |

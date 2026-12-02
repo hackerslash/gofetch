@@ -1,0 +1,63 @@
+package gui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAPIRequiresTokenAndDownloads(t *testing.T) {
+	data := bytes.Repeat([]byte("gofetch-gui "), 4096)
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f.bin", time.Time{}, bytes.NewReader(data))
+	}))
+	defer files.Close()
+
+	s := &server{ctx: context.Background(), token: "secret", home: t.TempDir(), jobs: map[string]*job{}}
+	ui := httptest.NewServer(s.routes())
+	defer ui.Close()
+
+	call := func(method, path, token, body string) *http.Response {
+		req, _ := http.NewRequest(method, ui.URL+path, strings.NewReader(body))
+		req.Header.Set("X-Gofetch-Token", token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := call("POST", "/api/download", "wrong", `{}`); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("missing token got %d", res.StatusCode)
+	}
+
+	out := filepath.Join(t.TempDir(), "f.bin")
+	res := call("POST", "/api/download", "secret", fmt.Sprintf(`{"url":%q,"output":%q,"workers":3}`, files.URL+"/f.bin", out))
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("download got %d", res.StatusCode)
+	}
+	for i := 0; i < 100; i++ {
+		var st struct{ Jobs []job }
+		_ = json.NewDecoder(call("GET", "/api/state", "secret", "").Body).Decode(&st)
+		if len(st.Jobs) == 1 && st.Jobs[0].Status != "running" {
+			if st.Jobs[0].Status != "done" || st.Jobs[0].Done != int64(len(data)) {
+				t.Fatalf("job ended %s %q done=%d", st.Jobs[0].Status, st.Jobs[0].Error, st.Jobs[0].Done)
+			}
+			got, _ := os.ReadFile(out)
+			if !bytes.Equal(got, data) {
+				t.Fatal("downloaded bytes differ, len " + strconv.Itoa(len(got)))
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("download never finished")
+}

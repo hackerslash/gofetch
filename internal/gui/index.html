@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gofetch</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1c1a; --muted: #75716a; --line: #e4e1da;
+    --track: #ecebe6; --accent: #0f7b6c; --accent-ink: #ffffff; --ok: #3f8f3a; --warn: #b7791f; --bad: #c0392b;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe7; --muted: #9a968e; --line: #2e2d2a;
+      --track: #2a2a27; --accent: #3cc2ad; --accent-ink: #0b1a18; --ok: #6cc164; --warn: #e3a645; --bad: #ef6b5b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  header { display: flex; align-items: center; gap: 28px; padding: 18px 32px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  .brand { font: 600 17px var(--mono); letter-spacing: -0.02em; }
+  .brand b { color: var(--accent); }
+  nav { display: flex; gap: 4px; }
+  nav button { background: none; border: 0; color: var(--muted); font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+  nav button.on { color: var(--ink); background: var(--track); font-weight: 600; }
+  nav .count { font: 12px var(--mono); color: var(--accent); margin-left: 4px; }
+  .live { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .live.off { color: var(--bad); }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 32px 80px; }
+  form { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 28px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  label.grow { flex: 1; min-width: 200px; }
+  input, textarea { font: 13px var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; }
+  input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type=number] { width: 84px; }
+  textarea { min-height: 96px; resize: vertical; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; padding: 9px 18px; font: 600 13px inherit; cursor: pointer; }
+  button.primary:hover { filter: brightness(1.08); }
+  .formerr { color: var(--bad); font-size: 12px; min-height: 1em; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 28px 0 10px; font-weight: 600; }
+  .empty { color: var(--muted); padding: 20px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 12px; }
+  .top { display: flex; gap: 12px; align-items: baseline; }
+  .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .url { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--track); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .pill.running { color: var(--accent); } .pill.done { color: var(--ok); } .pill.paused { color: var(--warn); } .pill.error { color: var(--bad); }
+  .bar { height: 8px; background: var(--track); border-radius: 99px; overflow: hidden; margin: 12px 0 8px; }
+  .bar > div { height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
+  .card.done .bar > div { background: var(--ok); }
+  .stats { display: flex; gap: 18px; flex-wrap: wrap; font: 12px var(--mono); color: var(--muted); }
+  .stats b { color: var(--ink); font-weight: 600; }
+  .segs { position: relative; height: 14px; margin-top: 12px; background: var(--track); border-radius: 3px; overflow: hidden; }
+  .seg { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--panel); }
+  .seg > i { display: block; height: 100%; background: var(--accent); opacity: .55; }
+  .seg.done > i { background: var(--ok); opacity: .7; }
+  .seglegend { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .actions { display: flex; gap: 6px; margin-top: 12px; }
+  .actions button { background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 4px 12px; font: 12px inherit; cursor: pointer; }
+  .actions button:hover { border-color: var(--muted); }
+  .actions button.danger { color: var(--bad); }
+  .err { color: var(--bad); font: 12px var(--mono); margin-top: 8px; word-break: break-word; }
+  .path { font: 12px var(--mono); color: var(--muted); margin-top: 8px; word-break: break-all; }
+  .files { font: 12px var(--mono); color: var(--muted); max-height: 160px; overflow: auto; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .files div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font: 12px var(--mono); }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td.u { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  tr.best td { color: var(--ok); font-weight: 600; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">go<b>fetch</b></div>
+  <nav>
+    <button data-tab="download" class="on">Downloads<span class="count" id="c-download"></span></button>
+    <button data-tab="mirror">Mirror<span class="count" id="c-mirror"></span></button>
+    <button data-tab="bench">Benchmark<span class="count" id="c-bench"></span></button>
+  </nav>
+  <div class="live" id="live">connecting…</div>
+</header>
+<main>
+  <section id="tab-download">
+    <form id="f-download">
+      <div class="row">
+        <label class="grow">URL<input name="url" placeholder="https://example.com/file.iso" required autocomplete="off"></label>
+        <label>Connections<input name="workers" type="number" min="1" max="64" value="8"></label>
+      </div>
+      <div class="row">
+        <label class="grow">Save to (file or folder)<input name="output" placeholder="~/Downloads"></label>
+        <button class="primary">Download</button>
+      </div>
+      <div class="formerr"></div>
+    </form>
+    <div id="l-download"></div>
+    <div id="pending-wrap" class="hidden"><h2>Unfinished from earlier runs</h2><div id="l-pending"></div></div>
+  </section>
+  <section id="tab-mirror" class="hidden">
+    <form id="f-mirror">
+      <div class="row">
+        <label class="grow">Site URL<input name="url" placeholder="https://example.com/docs/" required autocomplete="off"></label>
+        <label>Depth<input name="depth" type="number" min="0" max="20" value="2"></label>
+        <label>Workers<input name="workers" type="number" min="1" max="64" value="4"></label>
+      </div>
+      <div class="row">
+        <label class="grow">Save to folder<input name="output" placeholder="~/Downloads/mirror-&lt;host&gt;"></label>
+        <button class="primary">Mirror</button>
+      </div>
+      <div class="formerr"></div>
+    </form>
+    <div id="l-mirror"></div>
+  </section>
+  <section id="tab-bench" class="hidden">
+    <form id="f-bench">
+      <label>Mirror URLs, one per line<textarea name="urls" required placeholder="https://mirror-a.example/file.iso&#10;https://mirror-b.example/file.iso"></textarea></label>
+      <div class="row">
+        <label>Samples per URL<input name="samples" type="number" min="1" max="10" value="1"></label>
+        <button class="primary">Run benchmark</button>
+      </div>
+      <div class="formerr"></div>
+    </form>
+    <div id="l-bench"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const m = location.hash.match(/t=([0-9a-f]+)/);
+if (m) { sessionStorage.setItem("gofetch-token", m[1]); history.replaceState(null, "", location.pathname); }
+const token = sessionStorage.getItem("gofetch-token") || "";
+const speeds = {}; // id -> {done, at, bps}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Gofetch-Token": token, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+  return res.json();
+}
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const base = p => String(p || "").split(/[\\/]/).pop();
+function bytes(n) {
+  if (!(n > 0)) return "0 B";
+  const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + " " + u[i];
+}
+function dur(s) {
+  if (!isFinite(s) || s < 0) return "–";
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), mi = Math.floor(s % 3600 / 60), se = s % 60;
+  return h ? `${h}h ${mi}m` : mi ? `${mi}m ${se}s` : `${se}s`;
+}
+
+function speedOf(j) {
+  const now = performance.now(), prev = speeds[j.id];
+  if (j.status !== "running") { delete speeds[j.id]; return 0; }
+  if (!prev) { speeds[j.id] = { done: j.done, at: now, bps: 0 }; return 0; }
+  const dt = (now - prev.at) / 1000;
+  if (dt >= 0.5) {
+    const inst = Math.max(0, (j.done - prev.done) / dt);
+    prev.bps = prev.bps ? prev.bps * 0.7 + inst * 0.3 : inst;
+    prev.done = j.done; prev.at = now;
+  }
+  return prev.bps;
+}
+
+const statusLabel = (j) => j.status === "paused" && j.kind !== "download" ? "stopped" : j.status;
+
+function actions(j) {
+  const b = [];
+  if (j.status === "running") b.push(`<button data-act="pause" data-id="${j.id}">${j.kind === "download" ? "Pause" : "Stop"}</button>`);
+  if (j.kind === "download" && (j.status === "paused" || j.status === "error")) b.push(`<button data-act="resume" data-id="${j.id}">Resume</button>`);
+  b.push(`<button data-act="remove" data-id="${j.id}">${j.status === "running" ? "Cancel" : "Clear"}</button>`);
+  return `<div class="actions">${b.join("")}</div>`;
+}
+
+function downloadCard(j) {
+  const pct = j.total > 0 ? Math.min(100, j.done / j.total * 100) : 0;
+  const bps = speedOf(j);
+  const active = (j.segments || []).filter(s => !s.done).length;
+  const segs = j.total > 0 ? (j.segments || []).map(s => {
+    const size = s.end - s.start + 1;
+    return `<div class="seg ${s.done ? "done" : ""}" style="left:${s.start / j.total * 100}%;width:${size / j.total * 100}%"><i style="width:${Math.min(100, s.written / size * 100)}%"></i></div>`;
+  }).join("") : "";
+  const n = (j.segments || []).length;
+  return `<div class="card ${j.status}">
+    <div class="top"><div class="name">${esc(base(j.output))}</div><span class="pill ${j.status}">${esc(j.status)}</span></div>
+    <div class="url" title="${esc(j.url)}">${esc(j.url)}</div>
+    <div class="bar"><div style="width:${pct}%"></div></div>
+    <div class="stats">
+      <span><b>${pct.toFixed(1)}%</b></span>
+      <span>${bytes(j.done)} / ${j.total > 0 ? bytes(j.total) : "?"}</span>
+      ${j.status === "running" ? `<span><b>${bytes(bps)}/s</b></span><span>ETA ${bps > 0 ? dur((j.total - j.done) / bps) : "–"}</span><span>${active} active</span>` : ""}
+    </div>
+    ${segs ? `<div class="segs">${segs}</div><div class="seglegend">${n} part${n === 1 ? "" : "s"} · idle connections split the slowest part</div>` : ""}
+    ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
+    ${j.status === "done" ? `<div class="path">${esc(j.output)}</div>` : ""}
+    ${actions(j)}
+  </div>`;
+}
+
+function mirrorCard(j) {
+  const files = (j.files || []).slice().reverse().map(f => `<div title="${esc(f)}">${esc(f)}</div>`).join("");
+  return `<div class="card ${j.status}">
+    <div class="top"><div class="name">${esc(j.url)}</div><span class="pill ${j.status}">${esc(statusLabel(j))}</span></div>
+    <div class="url">${esc(j.output)}</div>
+    <div class="stats" style="margin-top:10px"><span><b>${j.done}</b> files saved</span>${j.skipped ? `<span>${j.skipped} off-site links skipped</span>` : ""}</div>
+    ${files ? `<div class="files">${files}</div>` : ""}
+    ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
+    ${actions(j)}
+  </div>`;
+}
+
+function benchCard(j) {
+  const rows = (j.results || []).map((r, i) => {
+    const best = j.status === "done" && i === 0 && !r.Error;
+    return `<tr class="${best ? "best" : ""}"><td>${j.status === "done" ? i + 1 : ""}</td><td class="u" title="${esc(r.URL)}">${esc(r.URL)}</td>
+      <td>${r.Error ? `<span style="color:var(--bad)">${esc(r.Error)}</span>` : esc(r.StatusCode)}</td>
+      <td class="num">${r.Error ? "" : Math.round(r.Latency / 1e6) + " ms"}</td>
+      <td class="num">${r.Error ? "" : (r.ThroughputBps / 1048576).toFixed(2) + " MiB/s"}</td></tr>`;
+  }).join("");
+  return `<div class="card ${j.status}">
+    <div class="top"><div class="name">${j.total} mirror${j.total == 1 ? "" : "s"}</div><span class="pill ${j.status}">${esc(statusLabel(j))}</span></div>
+    <div class="stats" style="margin-top:6px"><span><b>${j.done}</b> / ${j.total} tested</span></div>
+    ${rows ? `<table><tr><th>#</th><th>URL</th><th>Status</th><th class="num">Latency</th><th class="num">Speed</th></tr>${rows}</table>` : ""}
+    ${actions(j)}
+  </div>`;
+}
+
+function pendingCard(p) {
+  const pct = p.total > 0 ? Math.min(100, p.done / p.total * 100) : 0;
+  return `<div class="card paused">
+    <div class="top"><div class="name">${esc(base(p.output))}</div><span class="pill paused">${pct.toFixed(1)}%</span></div>
+    <div class="url">${esc(p.url)}</div>
+    <div class="bar"><div style="width:${pct}%"></div></div>
+    <div class="stats"><span>${bytes(p.done)} / ${bytes(p.total)}</span><span>${esc(p.output)}</span></div>
+    <div class="actions"><button data-act="resume-task" data-task="${esc(p.taskPath)}">Resume</button>
+      <button class="danger" data-act="discard" data-task="${esc(p.taskPath)}">Discard</button></div>
+  </div>`;
+}
+
+const empty = { download: "No downloads yet. Paste a URL above.", mirror: "No mirrors yet.", bench: "No benchmarks yet. Paste a few mirror links for the same file." };
+const cards = { download: downloadCard, mirror: mirrorCard, bench: benchCard };
+
+function render(state) {
+  for (const kind of ["download", "mirror", "bench"]) {
+    const jobs = state.jobs.filter(j => j.kind === kind);
+    document.getElementById("l-" + kind).innerHTML = jobs.length ? jobs.map(cards[kind]).join("") : `<div class="empty">${empty[kind]}</div>`;
+    const running = jobs.filter(j => j.status === "running").length;
+    document.getElementById("c-" + kind).textContent = running ? running : "";
+  }
+  document.getElementById("pending-wrap").classList.toggle("hidden", !state.pending.length);
+  document.getElementById("l-pending").innerHTML = state.pending.map(pendingCard).join("");
+}
+
+async function poll() {
+  const live = document.getElementById("live");
+  try {
+    render(await api("/api/state"));
+    live.textContent = "connected"; live.classList.remove("off");
+  } catch (e) {
+    live.textContent = token ? "gofetch is not running" : "open the link printed by `gofetch gui`";
+    live.classList.add("off");
+  }
+  setTimeout(poll, 700);
+}
+
+document.querySelector("nav").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-tab]");
+  if (!btn) return;
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b === btn));
+  for (const t of ["download", "mirror", "bench"]) document.getElementById("tab-" + t).classList.toggle("hidden", t !== btn.dataset.tab);
+});
+
+function bindForm(id, path, build) {
+  const form = document.getElementById(id);
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const err = form.querySelector(".formerr");
+    err.textContent = "";
+    try {
+      await api(path, build(new FormData(form)));
+      form.querySelector("input[name=url], textarea").value = "";
+    } catch (ex) { err.textContent = ex.message; }
+  });
+}
+bindForm("f-download", "/api/download", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers") }));
+bindForm("f-mirror", "/api/mirror", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers"), depth: +f.get("depth") }));
+bindForm("f-bench", "/api/bench", f => ({ urls: f.get("urls").split("\n"), samples: +f.get("samples") }));
+
+document.querySelector("main").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const { act, id, task } = b.dataset;
+  try {
+    if (act === "pause") await api(`/api/jobs/${id}/pause`, {});
+    if (act === "remove") await api(`/api/jobs/${id}/remove`, {});
+    if (act === "resume") await api("/api/resume", { id });
+    if (act === "resume-task") await api("/api/resume", { taskPath: task });
+    if (act === "discard" && confirm("Delete the downloaded parts of this file? This cannot be undone.")) await api("/api/discard", { taskPath: task });
+  } catch (ex) { alert(ex.message); }
+});
+
+poll();
+</script>
+</body>
+</html>

@@ -13,6 +13,7 @@ import (
 
 	"gofetch/internal/bench"
 	"gofetch/internal/downloader"
+	"gofetch/internal/gui"
 	"gofetch/internal/mirror"
 	"gofetch/internal/tui"
 )
@@ -37,6 +38,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return runBench(ctx, args[1:], stdout, stderr)
 	case "clean":
 		return runClean(args[1:], stdout, stderr)
+	case "gui":
+		return runGUI(ctx, args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -204,6 +207,21 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
+func runGUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("gui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", "127.0.0.1:0", "listen address")
+	noOpen := fs.Bool("no-open", false, "do not open the browser")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := gui.Run(ctx, *addr, !*noOpen, stdout); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
 func runClean(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -273,7 +291,8 @@ Commands:
   gofetch mirror <url> [--workers N] [--depth N] [--output DIR]
   gofetch resume <download.task>
   gofetch bench <url...> [--samples N]
-  gofetch clean`)
+  gofetch clean
+  gofetch gui [--addr HOST:PORT] [--no-open]`)
 }
 
 func interspersed(args []string) []string {
