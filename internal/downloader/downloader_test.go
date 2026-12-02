@@ -291,3 +291,39 @@ func TestLowSpaceMergeConsumesParts(t *testing.T) {
 		}
 	}
 }
+
+func TestPartsFollowOutputVolume(t *testing.T) {
+	defer func(old func(string, string) bool) { sameVolume = old }(sameVolume)
+	sameVolume = func(string, string) bool { return false }
+	data := bytes.Repeat([]byte("external"), 2048)
+	srv := rangeServer(data, true)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	out := filepath.Join(dir, "ext.bin")
+	raw := srv.URL + "/ext.bin"
+	task := newTask(raw, out, 2, ProbeInfo{TotalSize: int64(len(data)), AcceptRanges: true})
+	if filepath.Dir(task.TempDir) != dir || filepath.Dir(task.Ranges[0].PartPath) != task.TempDir {
+		t.Fatalf("parts not next to output: %s", task.Ranges[0].PartPath)
+	}
+	taskPath := TaskPath(raw, out)
+	if err := SaveTask(taskPath, task); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadTask(taskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TempDir != task.TempDir {
+		t.Fatalf("LoadTask moved parts to %s", loaded.TempDir)
+	}
+	if _, err := New().Resume(context.Background(), taskPath); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); !bytes.Equal(got, data) {
+		t.Fatal("bytes differ")
+	}
+	if _, err := os.Stat(task.TempDir); !os.IsNotExist(err) {
+		t.Fatalf("part dir left behind: %v", err)
+	}
+}

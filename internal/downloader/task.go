@@ -44,7 +44,16 @@ func TaskPath(raw, output string) string {
 	return filepath.Join(TempRoot(), taskKey(raw, output)+".task")
 }
 
+// TempDir keeps parts on the output's volume when the OS temp dir lives on another one,
+// so a download to an external drive never fills the system disk.
 func TempDir(raw, output string) string {
+	dir := filepath.Dir(output)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if !sameVolume(dir, os.TempDir()) {
+		return filepath.Join(dir, ".gofetch-"+taskKey(raw, output))
+	}
 	return filepath.Join(TempRoot(), taskKey(raw, output))
 }
 
@@ -75,7 +84,7 @@ func LoadTask(path string) (*Task, error) {
 	}
 	// Normalize TempDir and PartPaths to the current machine's temp root.
 	// The hash component is machine-independent; only the OS temp prefix changes.
-	if task.TempDir != "" {
+	if task.TempDir != "" && filepath.Base(filepath.Dir(task.TempDir)) == "gofetch" {
 		hash := filepath.Base(task.TempDir)
 		expected := filepath.Join(os.TempDir(), "gofetch", hash)
 		if task.TempDir != expected {
