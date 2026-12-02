@@ -403,7 +403,9 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 		defer close(jobs)
 		for i := range task.Ranges {
 			if task.Ranges[i].Done {
-				continue
+				if _, err := os.Stat(task.Ranges[i].PartPath); err == nil {
+					continue
+				}
 			}
 			select {
 			case jobs <- i:
@@ -546,6 +548,8 @@ func mergeParts(task *Task) error {
 	if err != nil {
 		return err
 	}
+	free, known := freeBytes(filepath.Dir(tmp))
+	consume := known && free < task.TotalSize
 	mergeErr := func() error {
 		for _, rt := range task.Ranges {
 			if !rt.Done {
@@ -562,6 +566,9 @@ func mergeParts(task *Task) error {
 			}
 			if closeErr != nil {
 				return closeErr
+			}
+			if consume {
+				_ = os.Remove(rt.PartPath)
 			}
 		}
 		return nil
