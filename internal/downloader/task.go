@@ -77,10 +77,15 @@ func ResolveOutput(raw, output string) string {
 	if strings.HasSuffix(output, "/") || strings.HasSuffix(output, string(os.PathSeparator)) {
 		return filepath.Join(output, FilenameFromURL(raw))
 	}
-	if st, err := os.Stat(output); err == nil && st.IsDir() {
+	if IsExistingDir(output) {
 		return filepath.Join(output, FilenameFromURL(raw))
 	}
 	return output
+}
+
+func IsExistingDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
 }
 
 // TempDir is the part-file cache for a download. It always sits next to the

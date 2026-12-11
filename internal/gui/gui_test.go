@@ -98,3 +98,40 @@ func TestPickRequiresToken(t *testing.T) {
 		t.Fatalf("pick path = %q", body.Path)
 	}
 }
+
+func TestDownloadFolderUsesContentDisposition(t *testing.T) {
+	data := bytes.Repeat([]byte("folder-cd "), 4096)
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="real-name.zip"`)
+		http.ServeContent(w, r, "ignored.bin", time.Time{}, bytes.NewReader(data))
+	}))
+	defer files.Close()
+
+	s := &server{ctx: context.Background(), token: "secret", home: t.TempDir(), jobs: map[string]*job{}}
+	ui := httptest.NewServer(s.routes())
+	defer ui.Close()
+
+	dir := t.TempDir()
+	raw := files.URL + "/download/ag1." + strings.Repeat("A", 300) + ".sig"
+	req, _ := http.NewRequest("POST", ui.URL+"/api/download", strings.NewReader(fmt.Sprintf(`{"url":%q,"output":%q,"workers":3}`, raw, dir)))
+	req.Header.Set("X-Gofetch-Token", "secret")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("download got %d", res.StatusCode)
+	}
+	want := filepath.Join(dir, "real-name.zip")
+	for i := 0; i < 200; i++ {
+		if _, err := os.Stat(want); err == nil {
+			got, _ := os.ReadFile(want)
+			if !bytes.Equal(got, data) {
+				t.Fatalf("downloaded bytes differ, len %d", len(got))
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("download never produced real-name.zip in folder")
+}

@@ -2,6 +2,8 @@ package downloader
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type ProbeInfo struct {
@@ -53,7 +56,7 @@ type ProgressEvent struct {
 	Completed      bool
 }
 
-const defaultUserAgent = "gofetch/0.3.0 (+https://github.com/hackerslash/gofetch)"
+const defaultUserAgent = "gofetch/0.3.1 (+https://github.com/hackerslash/gofetch)"
 
 func New() *Client {
 	return &Client{
@@ -92,6 +95,19 @@ func sanitizeFilename(name string) string {
 	name = strings.ReplaceAll(name, string(os.PathSeparator), "_")
 	if name == "." || name == "/" || name == "" {
 		return ""
+	}
+	const maxFilenameLen = 255
+	if len(name) > maxFilenameLen {
+		ext := ""
+		if i := strings.LastIndexByte(name, '.'); i > 0 && len(name)-i-1 >= 1 && len(name)-i-1 <= 10 {
+			ext = name[i:]
+		}
+		sum := sha256.Sum256([]byte(name))
+		suffix := "-" + hex.EncodeToString(sum[:6]) + ext
+		name = name[:maxFilenameLen-len(suffix)] + suffix
+		for !utf8.ValidString(name) {
+			name = name[:len(name)-1]
+		}
 	}
 	return name
 }
@@ -238,7 +254,8 @@ func parseContentRangeTotal(v string) int64 {
 }
 
 func (c *Client) Download(ctx context.Context, raw, output string, workers int) (*Task, error) {
-	autoNamed := CleanPathInput(output) == ""
+	cleaned := CleanPathInput(output)
+	folderDest := cleaned == "" || strings.HasSuffix(cleaned, "/") || IsExistingDir(cleaned)
 	output = ResolveOutput(raw, output)
 	if workers < 1 {
 		workers = 1
@@ -247,7 +264,7 @@ func (c *Client) Download(ctx context.Context, raw, output string, workers int) 
 	if err != nil {
 		return nil, err
 	}
-	if autoNamed && probe.Filename != "" {
+	if folderDest && probe.Filename != "" {
 		output = filepath.Join(filepath.Dir(output), probe.Filename)
 	}
 	task := newTask(raw, output, workers, probe)

@@ -209,6 +209,12 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.outputPath(req.Output, downloader.FilenameFromURL(req.URL))
+	dlOut := out
+	if cleaned := downloader.CleanPathInput(req.Output); cleaned == "" {
+		dlOut = filepath.Join(s.home, "Downloads")
+	} else if strings.HasSuffix(cleaned, "/") || downloader.IsExistingDir(cleaned) {
+		dlOut = cleaned
+	}
 	workers := req.Workers
 	if workers < 1 {
 		workers = 8
@@ -219,7 +225,7 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.runDownload(j, func(ctx context.Context, c *downloader.Client) (*downloader.Task, error) {
-		return c.Download(ctx, req.URL, out, workers)
+		return c.Download(ctx, req.URL, dlOut, workers)
 	})
 	writeJSON(w, map[string]string{"id": j.ID})
 }
@@ -282,6 +288,12 @@ func (s *server) runDownload(j *job, fn func(context.Context, *downloader.Client
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		j.Total = ev.TotalSize
+		if ev.Output != "" {
+			j.Output = ev.Output
+		}
+		if ev.TaskPath != "" {
+			j.TaskPath = ev.TaskPath
+		}
 		j.segs[ev.Segment] = segment{Start: ev.SegmentStart, End: ev.SegmentEnd, Written: ev.SegmentWritten, Done: ev.Done}
 	}
 	go func() {

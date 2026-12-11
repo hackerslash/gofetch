@@ -379,3 +379,61 @@ func TestDirectWriteResume(t *testing.T) {
 		t.Fatalf("merge temp left behind: %v", err)
 	}
 }
+
+func TestFilenameFromURLLongToken(t *testing.T) {
+	token := "ag1." + strings.Repeat("A", 320) + "." + strings.Repeat("B", 320) + ".sig"
+	got := FilenameFromURL("https://tunnel5.dlproxy.uk/download/" + token)
+	if len(got) > 255 {
+		t.Fatalf("long token name not capped: %d bytes", len(got))
+	}
+	if !strings.HasSuffix(got, ".sig") {
+		t.Fatalf("expected .sig suffix preserved, got %q", got)
+	}
+	longZip := FilenameFromURL("https://example.com/" + strings.Repeat("a", 300) + ".zip")
+	if len(longZip) != 255 || !strings.HasSuffix(longZip, ".zip") {
+		t.Fatalf("long .zip name = %d bytes %q", len(longZip), longZip)
+	}
+	if again := FilenameFromURL("https://tunnel5.dlproxy.uk/download/" + token); again != got {
+		t.Fatal("truncation must be deterministic")
+	}
+}
+
+func TestDownloadContentDispositionInFolder(t *testing.T) {
+	data := bytes.Repeat([]byte("cd-data "), 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="real-name.zip"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"test-etag"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			start, end := parseRange(r.Header.Get("Range"), int64(len(data)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[start : end+1])
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	raw := srv.URL + "/download/ag1." + strings.Repeat("A", 300)
+	task, err := New().Download(context.Background(), raw, dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "real-name.zip")
+	if task.Output != want {
+		t.Fatalf("output = %q, want %q", task.Output, want)
+	}
+	got, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("downloaded bytes differ")
+	}
+}
