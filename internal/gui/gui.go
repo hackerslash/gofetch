@@ -131,6 +131,7 @@ func (s *server) routes() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/pause", s.handlePause)
 	api.HandleFunc("POST /api/jobs/{id}/remove", s.handleRemove)
 	api.HandleFunc("POST /api/discard", s.handleDiscard)
+	api.HandleFunc("POST /api/pick", s.handlePick)
 	// A secret header keeps other sites in the browser from driving this API.
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Gofetch-Token")), []byte(s.token)) != 1 {
@@ -182,7 +183,9 @@ func pendingTasks(skip map[string]bool) []pendingTask {
 		}
 		pt := pendingTask{TaskPath: p, URL: t.URL, Output: t.Output, Total: t.TotalSize, Updated: t.UpdatedAt}
 		for _, rt := range t.Ranges {
-			if st, err := os.Stat(rt.PartPath); err == nil {
+			if rt.PartPath == t.Output {
+				pt.Done += rt.BytesWritten
+			} else if st, err := os.Stat(rt.PartPath); err == nil {
 				pt.Done += st.Size()
 			}
 		}
@@ -408,8 +411,13 @@ func (s *server) handleDiscard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
-	if t, err := downloader.LoadTask(req.TaskPath); err == nil && t.TempDir != "" {
-		_ = os.RemoveAll(t.TempDir)
+	if t, err := downloader.LoadTask(req.TaskPath); err == nil {
+		if t.TempDir != "" {
+			_ = os.RemoveAll(t.TempDir)
+		}
+		if !t.Completed {
+			_ = os.Remove(t.Output)
+		}
 	}
 	_ = os.Remove(req.TaskPath)
 	writeJSON(w, map[string]bool{"ok": true})
@@ -457,16 +465,68 @@ func (s *server) finish(j *job, ctx context.Context, err error) {
 	}
 }
 
+func (s *server) handlePick(w http.ResponseWriter, r *http.Request) {
+	path, err := chooseFolder()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]string{"path": path})
+}
+
+var chooseFolder = nativeChooseFolder
+
+func nativeChooseFolder() (string, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("osascript"); err != nil {
+			return "", fmt.Errorf("osascript not found")
+		}
+		out, err := exec.Command("osascript", "-e", `POSIX path of (choose folder with prompt "Choose save location")`).Output()
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok && strings.Contains(string(ee.Stderr), "User canceled") {
+				return "", nil
+			}
+			return "", fmt.Errorf("folder picker failed: %w", err)
+		}
+		picked := strings.TrimSpace(string(out))
+		if len(picked) > 1 {
+			picked = strings.TrimSuffix(picked, "/")
+		}
+		return picked, nil
+	case "windows":
+		script := `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose save location'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }`
+		out, err := exec.Command("powershell", "-NoProfile", "-STA", "-Command", script).Output()
+		if err != nil {
+			return "", fmt.Errorf("folder picker failed: %w", err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	default:
+		if _, err := exec.LookPath("zenity"); err == nil {
+			out, err := exec.Command("zenity", "--file-selection", "--directory", "--title=Choose save location").Output()
+			if err != nil {
+				return "", nil
+			}
+			return strings.TrimSpace(string(out)), nil
+		}
+		if _, err := exec.LookPath("kdialog"); err == nil {
+			out, err := exec.Command("kdialog", "--getexistingdirectory", ".", "--title", "Choose save location").Output()
+			if err != nil {
+				return "", nil
+			}
+			return strings.TrimSpace(string(out)), nil
+		}
+		return "", fmt.Errorf("no folder picker found (install zenity)")
+	}
+}
+
 // outputPath resolves a user-supplied save location; empty means ~/Downloads, and a directory gets the default name.
 func (s *server) outputPath(out, name string) string {
-	out = strings.TrimSpace(out)
+	out = downloader.CleanPathInput(out)
 	if out == "" {
 		out = filepath.Join(s.home, "Downloads")
 	}
-	if strings.HasPrefix(out, "~/") {
-		out = filepath.Join(s.home, out[2:])
-	}
-	if st, err := os.Stat(out); err == nil && st.IsDir() {
+	if st, err := os.Stat(out); strings.HasSuffix(out, "/") || (err == nil && st.IsDir()) {
 		out = filepath.Join(out, name)
 	}
 	abs, err := filepath.Abs(out)

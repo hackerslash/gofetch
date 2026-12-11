@@ -36,6 +36,8 @@
   textarea { min-height: 96px; resize: vertical; }
   button.primary { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; padding: 9px 18px; font: 600 13px inherit; cursor: pointer; }
   button.primary:hover { filter: brightness(1.08); }
+  button.pick { background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 8px 14px; font: 13px inherit; cursor: pointer; }
+  button.pick:hover { border-color: var(--muted); }
   .formerr { color: var(--bad); font-size: 12px; min-height: 1em; }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 28px 0 10px; font-weight: 600; }
   .empty { color: var(--muted); padding: 20px 0; }
@@ -91,6 +93,7 @@
       </div>
       <div class="row">
         <label class="grow">Save to (file or folder)<input name="output" placeholder="~/Downloads"></label>
+        <button type="button" class="pick" data-pick-for="f-download">Browse…</button>
         <button class="primary">Download</button>
       </div>
       <div class="formerr"></div>
@@ -107,6 +110,7 @@
       </div>
       <div class="row">
         <label class="grow">Save to folder<input name="output" placeholder="~/Downloads/mirror-&lt;host&gt;"></label>
+        <button type="button" class="pick" data-pick-for="f-mirror">Browse…</button>
         <button class="primary">Mirror</button>
       </div>
       <div class="formerr"></div>
@@ -200,7 +204,7 @@ function downloadCard(j) {
     </div>
     ${segs ? `<div class="segs">${segs}</div><div class="seglegend">${n} part${n === 1 ? "" : "s"} · idle connections split the slowest part</div>` : ""}
     ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
-    ${j.status === "done" ? `<div class="path">${esc(j.output)}</div>` : ""}
+    <div class="path">${esc(j.output)}</div>
     ${actions(j)}
   </div>`;
 }
@@ -293,6 +297,18 @@ function bindForm(id, path, build) {
 bindForm("f-download", "/api/download", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers") }));
 bindForm("f-mirror", "/api/mirror", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers"), depth: +f.get("depth") }));
 bindForm("f-bench", "/api/bench", f => ({ urls: f.get("urls").split("\n"), samples: +f.get("samples") }));
+
+document.querySelectorAll("button.pick").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    const form = document.getElementById(btn.dataset.pickFor);
+    const err = form.querySelector(".formerr");
+    err.textContent = "";
+    try {
+      const res = await api("/api/pick", {});
+      if (res.path) form.querySelector("input[name=output]").value = res.path;
+    } catch (ex) { err.textContent = ex.message; }
+  });
+});
 
 document.querySelector("main").addEventListener("click", async e => {
   const b = e.target.closest("button[data-act]");

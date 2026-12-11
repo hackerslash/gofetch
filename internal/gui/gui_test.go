@@ -61,3 +61,40 @@ func TestAPIRequiresTokenAndDownloads(t *testing.T) {
 	}
 	t.Fatal("download never finished")
 }
+
+func TestOutputPathQuotedFolder(t *testing.T) {
+	s := &server{home: t.TempDir()}
+	dir := filepath.Join(t.TempDir(), "SSD drive", "Games")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.outputPath("'"+dir+"'", "file.zip"), filepath.Join(dir, "file.zip"); got != want {
+		t.Fatalf("quoted folder outputPath = %q, want %q", got, want)
+	}
+}
+
+func TestPickRequiresToken(t *testing.T) {
+	defer func(old func() (string, error)) { chooseFolder = old }(chooseFolder)
+	chooseFolder = func() (string, error) { return "/Volumes/SSD drive/Games", nil }
+	s := &server{ctx: context.Background(), token: "secret", home: t.TempDir(), jobs: map[string]*job{}}
+	ui := httptest.NewServer(s.routes())
+	defer ui.Close()
+	req, _ := http.NewRequest("POST", ui.URL+"/api/pick", strings.NewReader(`{}`))
+	req.Header.Set("X-Gofetch-Token", "secret")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("pick got %d", res.StatusCode)
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Path != "/Volumes/SSD drive/Games" {
+		t.Fatalf("pick path = %q", body.Path)
+	}
+}
