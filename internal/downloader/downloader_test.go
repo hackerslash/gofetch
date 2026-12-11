@@ -28,6 +28,7 @@ func TestFilenameFromURL(t *testing.T) {
 		"https://example.com/path/":          "index.html",
 		"https://example.com":                "index.html",
 		"https://example.com/archive.tar.gz": "archive.tar.gz",
+		"https://ia801405.us.archive.org/zip_dir.php?path=/5/items/holiday-des.zip&formats=ISO%20IMAGE": "holiday-des.zip",
 	}
 	for raw, want := range tests {
 		if got := FilenameFromURL(raw); got != want {
@@ -267,34 +268,7 @@ func TestIdleWorkersSplitSlowRange(t *testing.T) {
 	}
 }
 
-func TestLowSpaceMergeConsumesParts(t *testing.T) {
-	defer func(old func(string) (int64, bool)) { freeBytes = old }(freeBytes)
-	freeBytes = func(string) (int64, bool) { return 0, true }
-	dir := t.TempDir()
-	task := &Task{Output: filepath.Join(dir, "out.bin"), TotalSize: 6}
-	for i, s := range []string{"abc", "def"} {
-		p := filepath.Join(dir, fmt.Sprintf("part-%d", i))
-		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		task.Ranges = append(task.Ranges, RangeTask{Start: int64(i * 3), End: int64(i*3 + 2), Done: true, PartPath: p})
-	}
-	if err := mergeParts(task); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(task.Output); string(got) != "abcdef" {
-		t.Fatalf("merged %q", got)
-	}
-	for _, rt := range task.Ranges {
-		if _, err := os.Stat(rt.PartPath); !os.IsNotExist(err) {
-			t.Fatalf("part %s kept during low-space merge", rt.PartPath)
-		}
-	}
-}
-
 func TestPartsFollowOutputVolume(t *testing.T) {
-	defer func(old func(string, string) bool) { sameVolume = old }(sameVolume)
-	sameVolume = func(string, string) bool { return false }
 	data := bytes.Repeat([]byte("external"), 2048)
 	srv := rangeServer(data, true)
 	defer srv.Close()
@@ -303,8 +277,11 @@ func TestPartsFollowOutputVolume(t *testing.T) {
 	out := filepath.Join(dir, "ext.bin")
 	raw := srv.URL + "/ext.bin"
 	task := newTask(raw, out, 2, ProbeInfo{TotalSize: int64(len(data)), AcceptRanges: true})
-	if filepath.Dir(task.TempDir) != dir || filepath.Dir(task.Ranges[0].PartPath) != task.TempDir {
-		t.Fatalf("parts not next to output: %s", task.Ranges[0].PartPath)
+	if filepath.Dir(task.TempDir) != dir {
+		t.Fatalf("cache not next to output: %s", task.TempDir)
+	}
+	if task.Ranges[0].PartPath != out {
+		t.Fatalf("expected direct write to output, got part %s", task.Ranges[0].PartPath)
 	}
 	taskPath := TaskPath(raw, out)
 	if err := SaveTask(taskPath, task); err != nil {
@@ -325,5 +302,80 @@ func TestPartsFollowOutputVolume(t *testing.T) {
 	}
 	if _, err := os.Stat(task.TempDir); !os.IsNotExist(err) {
 		t.Fatalf("part dir left behind: %v", err)
+	}
+}
+
+func TestResolveOutputQuotedFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "SSD drive", "Games")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "https://example.com/file.iso"
+	if got, want := ResolveOutput(raw, "'"+dir+"'"), filepath.Join(dir, "file.iso"); got != want {
+		t.Fatalf("ResolveOutput quoted folder = %q, want %q", got, want)
+	}
+	if got, want := ResolveOutput(raw, dir+"/"), filepath.Join(dir, "file.iso"); got != want {
+		t.Fatalf("ResolveOutput trailing slash = %q, want %q", got, want)
+	}
+	if got := CleanPathInput(`"/Volumes/SSD drive/Games"`); got != "/Volumes/SSD drive/Games" {
+		t.Fatalf("CleanPathInput = %q", got)
+	}
+}
+
+func TestDownloadUsesQueryFilename(t *testing.T) {
+	data := bytes.Repeat([]byte("zipdata"), 512)
+	srv := rangeServer(data, true)
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	raw := srv.URL + "/zip_dir.php?path=/5/items/holiday-des.zip&formats=ISO%20IMAGE,ITEM%20TILE"
+	if _, err := New().Download(context.Background(), raw, "", 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "holiday-des.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("downloaded bytes differ")
+	}
+}
+
+func TestDirectWriteResume(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 1024)
+	srv := rangeServer(data, true)
+	defer srv.Close()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "direct.bin")
+	raw := srv.URL + "/direct.bin"
+	task := newTask(raw, out, 2, ProbeInfo{TotalSize: int64(len(data)), AcceptRanges: true, ETag: `"test-etag"`})
+	first := task.Ranges[0]
+	need := first.End - first.Start + 1
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(data[:need], 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	task.Ranges[0].Done = true
+	task.Ranges[0].BytesWritten = need
+	taskPath := TaskPath(raw, out)
+	if err := SaveTask(taskPath, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New().Resume(context.Background(), taskPath); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("resumed bytes differ")
+	}
+	if _, err := os.Stat(out + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("merge temp left behind: %v", err)
 	}
 }

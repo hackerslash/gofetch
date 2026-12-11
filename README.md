@@ -18,11 +18,11 @@ Gofetch downloads files over HTTP with several concurrent workers, splitting the
 - Concurrent downloads with a configurable worker count
 - Segmented `Range` downloads when the server supports byte ranges
 - Idle workers split the slowest remaining part so the last stragglers finish faster
-- Low-disk merge: parts are deleted as they are joined when free space is short
+- Segments write directly into the final file at their offsets — no rebuild/merge pass and no second copy on disk
 - Live terminal UI with total progress, per-segment progress and speed
-- Browser GUI (`gofetch gui`) for downloads, mirroring and benchmarks
+- Browser GUI (`gofetch gui`) for downloads, mirroring and benchmarks, with a folder picker for the save location
 - Pause with `p` or `Ctrl+C`, resume later from the printed task file
-- Temp `.task` and part files live in the OS temp dir and are removed on success
+- Downloads write directly into the file at the location you selected, so in-progress data lives there too — never in the OS temp dir on another volume. Older part-file caches (`.gofetch-<id>` next to the output) are migrated into place on resume. The small `.task` resume file lives in the OS temp dir
 - Batch downloads from a URL list file
 - Same-host static mirroring (HTML, CSS, JS, images, fonts, linked assets)
 - Mirror benchmarking ranked by latency and throughput

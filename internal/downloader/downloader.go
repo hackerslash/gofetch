@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +22,7 @@ type ProbeInfo struct {
 	ETag         string
 	LastModified string
 	ContentType  string
+	Filename     string
 	StatusCode   int
 }
 
@@ -53,10 +53,12 @@ type ProgressEvent struct {
 	Completed      bool
 }
 
+const defaultUserAgent = "gofetch/0.3.0 (+https://github.com/hackerslash/gofetch)"
+
 func New() *Client {
 	return &Client{
 		HTTPClient: &http.Client{Timeout: 0},
-		UserAgent:  "gofetch/0.1 (+https://github.com/hackerslash/gofetch)",
+		UserAgent:  defaultUserAgent,
 	}
 }
 
@@ -72,7 +74,7 @@ func (c *Client) newRequest(ctx context.Context, method, raw string, body io.Rea
 	if err != nil {
 		return nil, err
 	}
-	userAgent := "gofetch/0.1 (+https://github.com/hackerslash/gofetch)"
+	userAgent := defaultUserAgent
 	if c != nil && c.UserAgent != "" {
 		userAgent = c.UserAgent
 	}
@@ -81,24 +83,64 @@ func (c *Client) newRequest(ctx context.Context, method, raw string, body io.Rea
 	return req, nil
 }
 
+func sanitizeFilename(name string) string {
+	if unescaped, err := url.PathUnescape(name); err == nil {
+		name = unescaped
+	}
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimSpace(name)
+	name = strings.ReplaceAll(name, string(os.PathSeparator), "_")
+	if name == "." || name == "/" || name == "" {
+		return ""
+	}
+	return name
+}
+
 func FilenameFromURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "download"
 	}
+	query := u.Query()
+	for _, key := range []string{"path", "file", "filename", "name"} {
+		if value := query.Get(key); value != "" {
+			if name := sanitizeFilename(value); name != "" && strings.Contains(name, ".") {
+				return name
+			}
+		}
+	}
 	if u.Path == "" || strings.HasSuffix(u.Path, "/") {
 		return "index.html"
 	}
-	name := path.Base(u.Path)
-	if name == "." || name == "/" || name == "" {
+	name := sanitizeFilename(u.Path)
+	if name == "" {
 		return "index.html"
 	}
-	name = strings.TrimSpace(name)
-	name = strings.ReplaceAll(name, string(os.PathSeparator), "_")
-	if name == "" {
-		return "download"
-	}
 	return name
+}
+
+func filenameFromContentDisposition(v string) string {
+	plain := ""
+	for _, part := range strings.Split(v, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), `"`)
+		switch strings.ToLower(key) {
+		case "filename*":
+			if _, decoded, ok := strings.Cut(value, "'"); ok {
+				if _, encoded, ok := strings.Cut(decoded, "'"); ok {
+					if name := sanitizeFilename(encoded); name != "" {
+						return name
+					}
+				}
+			}
+		case "filename":
+			plain = sanitizeFilename(value)
+		}
+	}
+	return plain
 }
 
 func SplitRanges(total int64, workers int) []ByteRange {
@@ -178,6 +220,7 @@ func probeFromResponse(raw string, resp *http.Response) ProbeInfo {
 		ETag:         resp.Header.Get("ETag"),
 		LastModified: resp.Header.Get("Last-Modified"),
 		ContentType:  resp.Header.Get("Content-Type"),
+		Filename:     filenameFromContentDisposition(resp.Header.Get("Content-Disposition")),
 		StatusCode:   resp.StatusCode,
 	}
 }
@@ -195,15 +238,17 @@ func parseContentRangeTotal(v string) int64 {
 }
 
 func (c *Client) Download(ctx context.Context, raw, output string, workers int) (*Task, error) {
-	if output == "" {
-		output = FilenameFromURL(raw)
-	}
+	autoNamed := CleanPathInput(output) == ""
+	output = ResolveOutput(raw, output)
 	if workers < 1 {
 		workers = 1
 	}
 	probe, err := c.Probe(ctx, raw)
 	if err != nil {
 		return nil, err
+	}
+	if autoNamed && probe.Filename != "" {
+		output = filepath.Join(filepath.Dir(output), probe.Filename)
 	}
 	task := newTask(raw, output, workers, probe)
 	taskPath := TaskPath(raw, output)
@@ -261,12 +306,11 @@ func newTask(raw, output string, workers int, probe ProbeInfo) *Task {
 		UpdatedAt:    now,
 	}
 	if probe.AcceptRanges && probe.TotalSize > 0 && workers > 1 {
-		partDir := task.TempDir
-		for i, br := range SplitRanges(probe.TotalSize, workers) {
+		for _, br := range SplitRanges(probe.TotalSize, workers) {
 			task.Ranges = append(task.Ranges, RangeTask{
 				Start:    br.Start,
 				End:      br.End,
-				PartPath: filepath.Join(partDir, fmt.Sprintf("part-%04d", i)),
+				PartPath: output,
 			})
 		}
 		return task
@@ -275,7 +319,7 @@ func newTask(raw, output string, workers int, probe ProbeInfo) *Task {
 	if probe.TotalSize <= 0 {
 		end = -1
 	}
-	task.Ranges = []RangeTask{{Start: 0, End: end, PartPath: filepath.Join(task.TempDir, "download.part")}}
+	task.Ranges = []RangeTask{{Start: 0, End: end, PartPath: output}}
 	return task
 }
 
@@ -296,14 +340,26 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	}
 	rt := &task.Ranges[0]
 	var start int64
-	mode := os.O_CREATE | os.O_WRONLY
-	if task.AcceptRanges {
-		if st, err := os.Stat(rt.PartPath); err == nil {
+	if rt.PartPath != "" && rt.PartPath != task.Output {
+		if st, err := os.Stat(rt.PartPath); err == nil && task.AcceptRanges {
 			start = st.Size()
+			if err := moveFile(rt.PartPath, task.Output); err != nil {
+				return nil, err
+			}
+		} else {
+			_ = os.Remove(rt.PartPath)
 		}
-		mode |= os.O_APPEND
-	} else {
+		rt.PartPath = task.Output
+	} else if task.AcceptRanges {
+		start = rt.BytesWritten
+		if _, err := os.Stat(task.Output); err != nil {
+			start = 0
+		}
+	}
+	mode := os.O_CREATE | os.O_WRONLY
+	if !task.AcceptRanges {
 		mode |= os.O_TRUNC
+		start = 0
 	}
 	if err := os.MkdirAll(filepath.Dir(rt.PartPath), 0o755); err != nil {
 		return nil, err
@@ -325,12 +381,16 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	}
 	if start > 0 && resp.StatusCode != http.StatusPartialContent {
 		start = 0
-		mode &^= os.O_APPEND
-		mode |= os.O_TRUNC
 	}
 	out, err := os.OpenFile(rt.PartPath, mode, 0o644)
 	if err != nil {
 		return nil, err
+	}
+	if start > 0 {
+		if _, err := out.Seek(start, io.SeekStart); err != nil {
+			out.Close()
+			return nil, err
+		}
 	}
 	writer := &progressWriter{
 		writer: out,
@@ -340,17 +400,21 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 		},
 	}
 	written, copyErr := io.Copy(writer, resp.Body)
-	closeErr := out.Close()
 	rt.BytesWritten = start + written
+	var truncErr error
+	if copyErr == nil {
+		truncErr = out.Truncate(start + written)
+	}
+	closeErr := out.Close()
 	if copyErr != nil {
 		_ = SaveTask(taskPath, task)
 		return nil, copyErr
 	}
+	if truncErr != nil {
+		return nil, truncErr
+	}
 	if closeErr != nil {
 		return nil, closeErr
-	}
-	if err := moveFile(rt.PartPath, task.Output); err != nil {
-		return nil, err
 	}
 	rt.Done = true
 	task.Completed = true
@@ -400,10 +464,9 @@ func (s *scheduler) next() int {
 	end := s.task.Ranges[victim].End
 	s.task.Ranges[victim].End = mid - 1
 	idx := len(s.task.Ranges)
-	part := filepath.Join(filepath.Dir(s.task.Ranges[victim].PartPath), fmt.Sprintf("part-%04d", idx))
-	_ = os.Remove(part)
-	s.task.Ranges = append(s.task.Ranges, RangeTask{Start: mid, End: end, PartPath: part})
+	s.task.Ranges = append(s.task.Ranges, RangeTask{Start: mid, End: end, PartPath: s.task.Output})
 	s.claim(idx)
+	s.syncBytesWrittenLocked()
 	_ = SaveTask(s.taskPath, s.task)
 	s.c.emitProgress(s.taskPath, s.task, victim, s.snapshot(victim), false, false)
 	return idx
@@ -413,8 +476,22 @@ func (s *scheduler) claim(i int) {
 	rt := s.task.Ranges[i]
 	s.active[i] = true
 	s.pos[i] = rt.Start
+	if rt.PartPath == s.task.Output {
+		if rt.BytesWritten > 0 && rt.BytesWritten <= rt.End-rt.Start+1 {
+			s.pos[i] += rt.BytesWritten
+		}
+		return
+	}
 	if st, err := os.Stat(rt.PartPath); err == nil && st.Size() <= rt.End-rt.Start+1 {
 		s.pos[i] += st.Size()
+	}
+}
+
+func (s *scheduler) syncBytesWrittenLocked() {
+	for i := range s.task.Ranges {
+		if p, ok := s.pos[i]; ok && !s.task.Ranges[i].Done {
+			s.task.Ranges[i].BytesWritten = p - s.task.Ranges[i].Start
+		}
 	}
 }
 
@@ -439,13 +516,53 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 	if err := os.MkdirAll(filepath.Dir(task.Output), 0o755); err != nil && filepath.Dir(task.Output) != "." {
 		return nil, err
 	}
-	for i, rt := range task.Ranges {
-		if err := os.MkdirAll(filepath.Dir(rt.PartPath), 0o755); err != nil {
+	outputExisted := true
+	if st, err := os.Stat(task.Output); err != nil || st.Size() == 0 {
+		outputExisted = false
+	}
+	for i := range task.Ranges {
+		rt := &task.Ranges[i]
+		need := rt.End - rt.Start + 1
+		if rt.PartPath != "" && rt.PartPath != task.Output {
+			st, err := os.Stat(rt.PartPath)
+			if err != nil {
+				rt.Done = false
+				rt.BytesWritten = 0
+			} else {
+				if err := copyPartIntoOutput(rt.PartPath, task.Output, rt.Start, need); err != nil {
+					return nil, err
+				}
+				_ = os.Remove(rt.PartPath)
+				rt.BytesWritten = st.Size()
+				if rt.BytesWritten > need {
+					rt.BytesWritten = need
+				}
+				rt.Done = rt.BytesWritten >= need
+				outputExisted = true
+			}
+			rt.PartPath = task.Output
+			continue
+		}
+		rt.PartPath = task.Output
+		if !outputExisted {
+			rt.Done = false
+			rt.BytesWritten = 0
+		} else if rt.Done {
+			if st, err := os.Stat(task.Output); err != nil || st.Size() < rt.End+1 {
+				rt.Done = false
+				rt.BytesWritten = 0
+			}
+		}
+	}
+	if out, err := os.OpenFile(task.Output, os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+		return nil, err
+	} else {
+		if err := out.Truncate(task.TotalSize); err != nil {
+			out.Close()
 			return nil, err
 		}
-		if _, err := os.Stat(rt.PartPath); rt.Done && err != nil {
-			task.Ranges[i].Done = false
-			task.Ranges[i].BytesWritten = 0
+		if err := out.Close(); err != nil {
+			return nil, err
 		}
 	}
 	s := &scheduler{c: c, taskPath: taskPath, task: task, active: map[int]bool{}, pos: map[int]int64{}}
@@ -484,15 +601,15 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 		}()
 	}
 	wg.Wait()
+	s.mu.Lock()
+	s.syncBytesWrittenLocked()
+	s.mu.Unlock()
 	if s.err != nil {
 		_ = SaveTask(taskPath, task)
 		return nil, s.err
 	}
 	if err := ctx.Err(); err != nil {
 		_ = SaveTask(taskPath, task)
-		return nil, err
-	}
-	if err := mergeParts(task); err != nil {
 		return nil, err
 	}
 	task.Completed = true
@@ -513,12 +630,6 @@ func (c *Client) downloadRange(ctx context.Context, s *scheduler, idx int) error
 		return nil
 	}
 	c.emitProgress(s.taskPath, s.task, idx, snap, false, false)
-	mode := os.O_CREATE | os.O_WRONLY
-	if from > rt.Start {
-		mode |= os.O_APPEND
-	} else {
-		mode |= os.O_TRUNC
-	}
 	req, err := c.newRequest(ctx, http.MethodGet, s.task.URL, nil)
 	if err != nil {
 		return err
@@ -532,11 +643,12 @@ func (c *Client) downloadRange(ctx context.Context, s *scheduler, idx int) error
 	if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("range request failed: %s", resp.Status)
 	}
-	out, err := os.OpenFile(rt.PartPath, mode, 0o644)
+	out, err := os.OpenFile(rt.PartPath, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(&rangeWriter{c: c, s: s, idx: idx, f: out}, resp.Body)
+	w := &rangeWriter{c: c, s: s, idx: idx, f: out, off: from}
+	_, copyErr := io.Copy(w, resp.Body)
 	closeErr := out.Close()
 	if copyErr != nil && copyErr != errRangeShrunk {
 		return copyErr
@@ -558,11 +670,13 @@ type rangeWriter struct {
 	s   *scheduler
 	idx int
 	f   *os.File
+	off int64
 }
 
 func (w *rangeWriter) Write(p []byte) (int, error) {
 	n, snap := w.s.reserve(w.idx, int64(len(p)))
-	written, err := w.f.Write(p[:n])
+	written, err := w.f.WriteAt(p[:n], w.off)
+	w.off += int64(written)
 	if written > 0 {
 		w.c.emitProgress(w.s.taskPath, w.s.task, w.idx, snap, false, false)
 	}
@@ -621,46 +735,34 @@ func (c *Client) emitProgress(taskPath string, task *Task, segment int, rt Range
 	})
 }
 
-func mergeParts(task *Task) error {
-	sort.Slice(task.Ranges, func(i, j int) bool {
-		return task.Ranges[i].Start < task.Ranges[j].Start
-	})
-	tmp := task.Output + ".tmp"
-	out, err := os.Create(tmp)
+func copyPartIntoOutput(partPath, output string, offset, need int64) error {
+	part, err := os.Open(partPath)
 	if err != nil {
 		return err
 	}
-	free, known := freeBytes(filepath.Dir(tmp))
-	consume := known && free < task.TotalSize
-	mergeErr := func() error {
-		for _, rt := range task.Ranges {
-			if !rt.Done {
-				return errors.New("cannot merge incomplete task")
-			}
-			part, err := os.Open(rt.PartPath)
-			if err != nil {
+	defer part.Close()
+	out, err := os.OpenFile(output, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	limited := &io.LimitedReader{R: part, N: need}
+	buf := make([]byte, 1<<20)
+	for {
+		n, readErr := limited.Read(buf)
+		if n > 0 {
+			if _, err := out.WriteAt(buf[:n], offset); err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, part)
-			closeErr := part.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			if consume {
-				_ = os.Remove(rt.PartPath)
-			}
+			offset += int64(n)
 		}
-		return nil
-	}()
-	_ = out.Close()
-	if mergeErr != nil {
-		_ = os.Remove(tmp)
-		return mergeErr
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
 	}
-	return os.Rename(tmp, task.Output)
 }
 
 func moveFile(src, dst string) error {
@@ -689,7 +791,9 @@ func moveFile(src, dst string) error {
 
 func cleanupTask(taskPath string, task *Task) error {
 	for _, rt := range task.Ranges {
-		_ = os.Remove(rt.PartPath)
+		if rt.PartPath != "" && rt.PartPath != task.Output {
+			_ = os.Remove(rt.PartPath)
+		}
 	}
 	if task.TempDir != "" {
 		_ = os.RemoveAll(task.TempDir)

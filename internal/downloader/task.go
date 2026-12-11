@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -44,17 +45,54 @@ func TaskPath(raw, output string) string {
 	return filepath.Join(TempRoot(), taskKey(raw, output)+".task")
 }
 
-// TempDir keeps parts on the output's volume when the OS temp dir lives on another one,
-// so a download to an external drive never fills the system disk.
+// CleanPathInput undoes shell-style quoting and expands ~ in a typed path.
+func CleanPathInput(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) >= 2 {
+		first, last := s[0], s[len(s)-1]
+		if (first == '\'' || first == '"') && last == first {
+			s = strings.TrimSpace(s[1 : len(s)-1])
+			continue
+		}
+		break
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if s == "~" {
+				return home
+			}
+			return filepath.Join(home, s[2:])
+		}
+	}
+	return s
+}
+
+// ResolveOutput turns a typed save location into a file path: quotes and ~ are
+// cleaned, and a folder (existing, or with a trailing separator) gets the URL's filename.
+func ResolveOutput(raw, output string) string {
+	output = CleanPathInput(output)
+	if output == "" {
+		return FilenameFromURL(raw)
+	}
+	if strings.HasSuffix(output, "/") || strings.HasSuffix(output, string(os.PathSeparator)) {
+		return filepath.Join(output, FilenameFromURL(raw))
+	}
+	if st, err := os.Stat(output); err == nil && st.IsDir() {
+		return filepath.Join(output, FilenameFromURL(raw))
+	}
+	return output
+}
+
+// TempDir is the part-file cache for a download. It always sits next to the
+// selected output, so whichever location the user picks is also where the
+// parts are cached — never the OS temp dir on another volume.
 func TempDir(raw, output string) string {
-	dir := filepath.Dir(output)
+	resolved := ResolveOutput(raw, output)
+	dir := filepath.Dir(resolved)
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	if !sameVolume(dir, os.TempDir()) {
-		return filepath.Join(dir, ".gofetch-"+taskKey(raw, output))
-	}
-	return filepath.Join(TempRoot(), taskKey(raw, output))
+	return filepath.Join(dir, ".gofetch-"+taskKey(raw, resolved))
 }
 
 func TempRoot() string {
@@ -82,6 +120,7 @@ func LoadTask(path string) (*Task, error) {
 	if task.Version != taskVersion {
 		return nil, errors.New("unsupported task file version")
 	}
+	task.Output = ResolveOutput(task.URL, task.Output)
 	// Normalize TempDir and PartPaths to the current machine's temp root.
 	// The hash component is machine-independent; only the OS temp prefix changes.
 	if task.TempDir != "" && filepath.Base(filepath.Dir(task.TempDir)) == "gofetch" {
@@ -111,7 +150,12 @@ func SaveTask(path string, task *Task) error {
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
+		if merr := os.MkdirAll(filepath.Dir(path), 0o755); merr != nil && filepath.Dir(path) != "." {
+			return merr
+		}
+		if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tmp, path)
 }

@@ -62,7 +62,8 @@ func runGet(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: gofetch get <url|urls.txt> [--workers N] [--output PATH]")
 		return 2
 	}
-	target := fs.Arg(0)
+	target := downloader.CleanPathInput(fs.Arg(0))
+	*output = downloader.CleanPathInput(*output)
 	client := downloader.New()
 	urls, fromFile, err := resolveTargets(target)
 	if err != nil {
@@ -121,7 +122,7 @@ func runResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintln(stderr, "usage: gofetch resume <download.task>")
 		return 2
 	}
-	taskPath := fs.Arg(0)
+	taskPath := downloader.CleanPathInput(fs.Arg(0))
 	client := downloader.New()
 	if tui.IsTerminal(stdout) {
 		task, err := downloader.LoadTask(taskPath)
@@ -230,11 +231,7 @@ func runClean(args []string, stdout, stderr io.Writer) int {
 	}
 	root := downloader.TempRoot()
 	entries, err := os.ReadDir(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			fmt.Fprintln(stdout, "no temp files to clean")
-			return 0
-		}
+	if err != nil && !os.IsNotExist(err) {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -253,7 +250,15 @@ func runClean(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if count == 0 {
+	caches, _ := filepath.Glob(filepath.Join(".", ".gofetch-*"))
+	for _, cache := range caches {
+		fmt.Fprintf(stdout, "removing cache: %s\n", cache)
+		if err := os.RemoveAll(cache); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	if count == 0 && len(caches) == 0 {
 		fmt.Fprintln(stdout, "no temp files to clean")
 	} else {
 		fmt.Fprintf(stdout, "removed %d task(s)\n", count)
