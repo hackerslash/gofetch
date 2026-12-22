@@ -31,6 +31,9 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
+//go:embed favicon.svg
+var faviconSVG []byte
+
 const maxListedFiles = 200
 
 type segment struct {
@@ -56,9 +59,15 @@ type job struct {
 	Results  []bench.Result `json:"results,omitempty"`
 	Started  time.Time      `json:"started"`
 	External bool           `json:"external,omitempty"` // running in another gofetch process
+	Retry    int            `json:"retry,omitempty"`    // failed tries in a row
 
 	segs   map[int]segment
 	cancel context.CancelFunc
+
+	start     downloadFunc
+	queuedAt  time.Time
+	notBefore time.Time // when to try again after a failure
+	before    int64     // progress when the current try started
 }
 
 // DefaultAddr is fixed so the GUI always has the same home link.
@@ -66,6 +75,8 @@ const DefaultAddr = "127.0.0.1:4633"
 
 type server struct {
 	ctx   context.Context
+	quit  context.CancelFunc
+	link  string
 	token string // set only when the GUI is reachable from other machines
 	home  string
 	mu    sync.Mutex
@@ -73,12 +84,27 @@ type server struct {
 	order []string
 	wg    sync.WaitGroup
 
+	jobsSaved time.Time
+
+	cfg        settings
+	limit      downloader.Limiter
+	queueSaved string
+
 	updated string // release installed while running, active after a restart
 }
 
 // Run serves the GUI on addr (DefaultAddr when empty) until ctx ends, opening it in the
 // browser when openBrowser is set. If a gofetch GUI already runs there, it opens that one.
 func Run(ctx context.Context, addr string, openBrowser, autoUpdate bool, stdout io.Writer) error {
+	return run(ctx, addr, openBrowser, autoUpdate, stdout, func(*server) {
+		fmt.Fprintln(stdout, "Press Ctrl+C to stop.")
+	})
+}
+
+// run calls ready once the GUI is up, but not if one was already running.
+func run(ctx context.Context, addr string, openBrowser, autoUpdate bool, stdout io.Writer, ready func(*server)) error {
+	ctx, quit := context.WithCancel(ctx)
+	defer quit()
 	open := func(link string) {
 		if openBrowser {
 			_ = openURL(link)
@@ -104,7 +130,7 @@ func Run(ctx context.Context, addr string, openBrowser, autoUpdate bool, stdout 
 		}
 	}
 	home, _ := os.UserHomeDir()
-	s := &server{ctx: ctx, home: home, jobs: map[string]*job{}}
+	s := &server{ctx: ctx, quit: quit, home: home, jobs: map[string]*job{}}
 	link := fmt.Sprintf("http://%s/", ln.Addr())
 	if !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
 		if s.token, err = savedToken(); err != nil {
@@ -113,13 +139,20 @@ func Run(ctx context.Context, addr string, openBrowser, autoUpdate bool, stdout 
 		}
 		link += "#t=" + s.token
 	}
-	fmt.Fprintf(stdout, "gofetch gui running at %s\nPress Ctrl+C to stop.\n", link)
+	s.link = link
+	s.loadSettings()
+	s.loadJobs()
+	s.loadQueue()
+	fmt.Fprintf(stdout, "gofetch gui running at %s\n", link)
+	ready(s)
 	open(link)
 	if autoUpdate {
 		go s.update(stdout)
 	}
 	srv := &http.Server{Handler: s.routes()}
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -128,6 +161,7 @@ func Run(ctx context.Context, addr string, openBrowser, autoUpdate bool, stdout 
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-drained // so the reply to /api/quit still goes out
 	// Exiting earlier would lose the final progress save of running downloads.
 	saved := make(chan struct{})
 	go func() { s.wg.Wait(); close(saved) }()
@@ -155,6 +189,71 @@ func (s *server) update(stdout io.Writer) {
 	s.mu.Lock()
 	s.updated = tag
 	s.mu.Unlock()
+}
+
+func (s *server) updateReady() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updated
+}
+
+// summary describes the current activity for the tray menu.
+func (s *server) summary() (text string, canPause, canResume bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var running, waiting int
+	var done, total int64
+	for _, j := range s.jobs {
+		if j.Kind != "download" {
+			continue
+		}
+		switch {
+		case j.Status == "queued":
+			waiting++
+			canPause = true
+		case j.Status == "running" && j.cancel != nil:
+			running++
+			canPause = true
+			if j.Total > 0 {
+				done, total = done+j.progress(), total+j.Total
+			}
+		case j.Status == "paused" && j.TaskPath != "":
+			canResume = true
+		}
+	}
+	switch {
+	case running == 0 && waiting == 0:
+		return "No active downloads", canPause, canResume
+	case total > 0:
+		text = fmt.Sprintf("%d downloading, %d%%", running, done*100/total)
+	default:
+		text = fmt.Sprintf("%d downloading", running)
+	}
+	if waiting > 0 {
+		text += fmt.Sprintf(", %d waiting", waiting)
+	}
+	return text, canPause, canResume
+}
+
+func (s *server) pauseAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range s.jobs {
+		if j.Kind == "download" {
+			s.pause(j)
+		}
+	}
+}
+
+func (s *server) resumeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncTasks()
+	for _, j := range s.jobs {
+		if j.Kind == "download" && j.Status == "paused" && j.TaskPath != "" {
+			s.resume(j)
+		}
+	}
 }
 
 // savedToken returns the access token, kept between runs so a remote browser stays signed in.
@@ -209,6 +308,10 @@ func (s *server) routes() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(indexHTML)
 	})
+	mux.HandleFunc("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write(faviconSVG)
+	})
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"app": "gofetch", "token": s.token != ""})
 	})
@@ -222,7 +325,14 @@ func (s *server) routes() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/remove", s.handleRemove)
 	api.HandleFunc("POST /api/jobs/{id}/discard", s.handleDiscard)
 	api.HandleFunc("POST /api/jobs/{id}/replace", s.handleReplace)
+	api.HandleFunc("POST /api/jobs/{id}/reveal", s.handleReveal)
+	api.HandleFunc("POST /api/jobs/{id}/open", s.handleOpen)
+	api.HandleFunc("POST /api/settings", s.handleSettings)
 	api.HandleFunc("POST /api/pick", s.handlePick)
+	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]bool{"ok": true})
+		s.quit()
+	})
 	mux.Handle("/api/", http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.token != "" {
 			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Gofetch-Token")), []byte(s.token)) != 1 {
@@ -269,10 +379,10 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, snap)
 	}
-	updated := s.updated
+	updated, cfg := s.updated, s.cfg
 	s.mu.Unlock()
 	// Pages loaded from v0.3.1 and earlier still expect "pending".
-	writeJSON(w, map[string]any{"jobs": jobs, "pending": []job{}, "page": pageVersion, "updated": updated})
+	writeJSON(w, map[string]any{"jobs": jobs, "pending": []job{}, "page": pageVersion, "updated": updated, "settings": cfg})
 }
 
 // syncTasks makes the job list match the task files on disk, which cover downloads from
@@ -295,7 +405,7 @@ func (s *server) syncTasks() {
 	for _, p := range downloader.TaskFiles() {
 		onDisk[p] = true
 		j := byPath[p]
-		if j != nil && j.cancel != nil {
+		if j != nil && (j.cancel != nil || j.Status == "queued") {
 			continue
 		}
 		t, err := downloader.LoadTask(p)
@@ -315,7 +425,7 @@ func (s *server) syncTasks() {
 		j.load(f.task)
 	}
 	for p, j := range byPath {
-		if !onDisk[p] && j.cancel == nil {
+		if !onDisk[p] && j.cancel == nil && j.Status != "queued" {
 			s.drop(j.ID)
 		}
 	}
@@ -356,6 +466,7 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		URL     string `json:"url"`
 		Output  string `json:"output"`
 		Workers int    `json:"workers"`
+		Paused  bool   `json:"paused"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -377,25 +488,35 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.syncTasks()
 	taskPath := downloader.TaskPath(req.URL, out)
+	again := false
 	for id, old := range s.jobs {
 		if old.Kind != "download" || (old.Output != out && old.TaskPath != taskPath) {
 			continue
 		}
-		if old.Status == "running" {
+		if old.Status == "running" || old.Status == "queued" {
 			http.Error(w, "that file is already downloading", http.StatusConflict)
 			return
 		}
+		again = again || old.Status == "done"
 		if old.Status != "done" && old.progress() > 0 {
 			http.Error(w, downloader.ErrUnfinished.Error(), http.StatusConflict)
 			return
 		}
 		s.drop(id)
 	}
+	if _, err := downloader.Enqueue(req.URL, dest, workers); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	j := s.insert("download", req.URL, out, taskPath)
-	s.runDownload(j, func(ctx context.Context, c *downloader.Client) (*downloader.Task, error) {
-		c.KeepUnfinished = true
-		return c.Download(ctx, req.URL, dest, workers)
-	})
+	if req.Paused {
+		j.Status = "paused"
+	} else {
+		s.enqueue(j, func(ctx context.Context, c *downloader.Client) (*downloader.Task, error) {
+			c.KeepUnfinished = !again
+			return c.Download(ctx, req.URL, dest, workers)
+		})
+	}
 	writeJSON(w, map[string]string{"id": j.ID})
 }
 
@@ -408,6 +529,11 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if j := s.jobs[req.ID]; j != nil && j.Status == "queued" {
+		s.begin(j) // the user does not want to wait for its turn
+		writeJSON(w, map[string]string{"id": j.ID})
+		return
+	}
 	j := s.stoppedDownload(w, req.ID)
 	if j == nil {
 		return
@@ -460,7 +586,7 @@ func (s *server) stoppedDownload(w http.ResponseWriter, id string) *job {
 	switch {
 	case j == nil || j.TaskPath == "" || j.Status == "done":
 		http.Error(w, "no unfinished download with that id", http.StatusNotFound)
-	case j.Status == "running":
+	case j.Status == "running" || j.Status == "queued":
 		http.Error(w, "that file is already downloading", http.StatusConflict)
 	default:
 		return j
@@ -469,18 +595,19 @@ func (s *server) stoppedDownload(w http.ResponseWriter, id string) *job {
 }
 
 func (s *server) resume(j *job) {
-	taskPath := j.TaskPath
-	s.runDownload(j, func(ctx context.Context, c *downloader.Client) (*downloader.Task, error) {
-		return c.Resume(ctx, taskPath)
-	})
+	j.Retry = 0
+	s.enqueue(j, resumeTask(j.TaskPath))
 }
 
-// runDownload starts fn in the background. Callers hold s.mu.
-func (s *server) runDownload(j *job, fn func(context.Context, *downloader.Client) (*downloader.Task, error)) {
+// begin starts a queued download in the background. Callers hold s.mu.
+func (s *server) begin(j *job) {
+	j.before = j.progress()
 	ctx, cancel := context.WithCancel(s.ctx)
 	j.Status, j.Error, j.External, j.cancel, j.Started = "running", "", false, cancel, time.Now()
 	j.segs = map[int]segment{}
 	c := downloader.New()
+	c.Limiter = &s.limit
+	fn := j.start
 	c.Progress = func(ev downloader.ProgressEvent) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -495,9 +622,11 @@ func (s *server) runDownload(j *job, fn func(context.Context, *downloader.Client
 				}
 			}
 			j.TaskPath = ev.TaskPath
+			s.saveQueue()
 		}
 		j.segs[ev.Segment] = segment{Start: ev.SegmentStart, End: ev.SegmentEnd, Written: ev.SegmentWritten, Done: ev.Done}
 	}
+	s.saveQueue()
 	s.wg.Go(func() {
 		_, err := fn(ctx, c)
 		s.finish(j, ctx, err)
@@ -532,6 +661,9 @@ func (s *server) handleMirror(w http.ResponseWriter, r *http.Request) {
 		j.Files = append(j.Files, f)
 		if len(j.Files) > maxListedFiles {
 			j.Files = j.Files[len(j.Files)-maxListedFiles:]
+		}
+		if time.Since(s.jobsSaved) > 2*time.Second {
+			s.saveJobs()
 		}
 	}}
 	go func() {
@@ -591,20 +723,27 @@ func (s *server) handlePause(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this download runs in another gofetch, pause it there", http.StatusConflict)
 		return
 	}
-	if j != nil && j.cancel != nil {
-		j.cancel()
+	if j != nil {
+		s.pause(j)
 	}
 	writeJSON(w, map[string]bool{"ok": j != nil})
 }
 
-// handleRemove clears an entry from the list. It never touches downloaded data.
+// handleRemove clears an entry, and deletes the finished file only when asked.
 func (s *server) handleRemove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeleteFile bool `json:"deleteFile"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil && err != io.EOF {
+		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	id := r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncTasks()
 	if j := s.jobs[id]; j != nil {
-		if j.Status == "running" {
+		if j.Status == "running" || j.Status == "queued" {
 			http.Error(w, "stop it before clearing it", http.StatusConflict)
 			return
 		}
@@ -612,6 +751,12 @@ func (s *server) handleRemove(w http.ResponseWriter, r *http.Request) {
 			if j.Status != "done" {
 				http.Error(w, "this download is unfinished, discard it instead", http.StatusConflict)
 				return
+			}
+			if req.DeleteFile {
+				if err := os.Remove(j.Output); err != nil && !os.IsNotExist(err) {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
 			}
 			if err := os.Remove(j.TaskPath); err != nil && !os.IsNotExist(err) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -638,16 +783,58 @@ func (s *server) handleDiscard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+// jobsPath lists mirrors and benchmarks, which have no task files.
+func jobsPath() string { return filepath.Join(downloader.StateDir(), "jobs.json") }
+
+func (s *server) loadJobs() {
+	data, err := os.ReadFile(jobsPath())
+	if err != nil {
+		return
+	}
+	var jobs []*job
+	if json.Unmarshal(data, &jobs) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range jobs {
+		if j.Status == "running" {
+			j.Status = "paused" // gofetch was cut off while it ran
+		}
+		s.jobs[j.ID] = j
+		s.order = append(s.order, j.ID)
+	}
+}
+
+// saveJobs is called with s.mu held.
+// ponytail: two GUIs on different ports overwrite each other's history, use one file per job if that matters.
+func (s *server) saveJobs() {
+	jobs := []*job{}
+	for _, id := range s.order {
+		if j := s.jobs[id]; j.Kind != "download" {
+			jobs = append(jobs, j)
+		}
+	}
+	s.jobsSaved = time.Now()
+	_ = downloader.WriteJSON(jobsPath(), jobs)
+}
+
 // insert adds a job at the top of the list. Callers hold s.mu.
 func (s *server) insert(kind, raw, output, taskPath string) *job {
 	// Random ids, because a page left open across a restart must not act on another job.
 	j := &job{ID: rand.Text(), Kind: kind, URL: raw, Output: output, TaskPath: taskPath, Status: "running", Started: time.Now()}
 	s.jobs[j.ID] = j
 	s.order = append([]string{j.ID}, s.order...)
+	if kind != "download" {
+		s.saveJobs()
+	}
 	return j
 }
 
 func (s *server) drop(id string) {
+	if j := s.jobs[id]; j != nil && j.Kind != "download" {
+		defer s.saveJobs()
+	}
 	delete(s.jobs, id)
 	for i, o := range s.order {
 		if o == id {
@@ -660,6 +847,7 @@ func (s *server) drop(id string) {
 func (s *server) finish(j *job, ctx context.Context, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	stopped := ctx.Err() != nil
 	j.cancel()
 	j.cancel = nil
 	if _, statErr := os.Stat(j.TaskPath); statErr != nil || errors.Is(err, downloader.ErrUnfinished) {
@@ -667,14 +855,56 @@ func (s *server) finish(j *job, ctx context.Context, err error) {
 		j.TaskPath = ""
 	}
 	switch {
-	case ctx.Err() != nil && (err != nil || j.Kind != "download"):
+	case stopped && (err != nil || j.Kind != "download"):
 		j.Status = "paused"
 	case err != nil:
 		j.Status, j.Error = "error", err.Error()
+		if j.Kind == "download" && s.retryLater(j, err) {
+			break
+		}
+		s.tell(j, "failed")
 	default:
-		j.Status = "done"
+		j.Status, j.Retry = "done", 0
+		s.tell(j, "finished")
 	}
+	if j.Kind != "download" {
+		s.saveJobs()
+		return
+	}
+	s.saveQueue()
+	s.startQueued()
 }
+
+func (s *server) handleReveal(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackHost(r.RemoteAddr) {
+		http.Error(w, "folders can only be opened on the computer running gofetch", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	var path string
+	if j := s.jobs[r.PathValue("id")]; j != nil {
+		path = j.Output
+	}
+	s.mu.Unlock()
+	if path == "" {
+		http.Error(w, "no folder for that item", http.StatusNotFound)
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		path = filepath.Dir(path)
+		if _, err := os.Stat(path); err != nil {
+			http.Error(w, "that folder no longer exists", http.StatusNotFound)
+			return
+		}
+	}
+	if err := reveal(path); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+var reveal = nativeReveal
 
 func (s *server) handlePick(w http.ResponseWriter, r *http.Request) {
 	path, err := chooseFolder()
@@ -733,6 +963,11 @@ func nativeChooseFolder() (string, error) {
 
 // downloads ends in a slash so it counts as a folder even before it exists.
 func (s *server) downloads() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Folder != "" {
+		return s.cfg.Folder + "/"
+	}
 	return filepath.Join(s.home, "Downloads") + "/"
 }
 

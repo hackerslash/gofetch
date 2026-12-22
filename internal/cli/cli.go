@@ -42,6 +42,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return runClean(args[1:], stdout, stderr)
 	case "gui":
 		return runGUI(ctx, args[1:], stdout, stderr)
+	case "tray":
+		return runTray(ctx, args[1:], stdout, stderr)
 	case "update":
 		return runUpdate(ctx, args[1:], stdout, stderr)
 	case "version", "--version":
@@ -231,6 +233,34 @@ func runGUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// runTray starts the GUI in the background with a menu bar or tray icon and returns.
+func runTray(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("tray", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", "", "listen address (default "+gui.DefaultAddr+")")
+	noOpen := fs.Bool("no-open", false, "do not open the browser")
+	noUpdate := fs.Bool("no-update", false, "do not install new releases in the background")
+	quit := fs.Bool("quit", false, "stop the gofetch running in the background")
+	foreground := fs.Bool("foreground", false, "keep running in this process, for service managers")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	var err error
+	switch {
+	case *quit:
+		err = gui.Quit(*addr, stdout)
+	case *foreground:
+		err = gui.Tray(ctx, *addr, !*noOpen, !*noUpdate, stdout)
+	default:
+		err = gui.Background(*addr, !*noOpen, !*noUpdate, stdout)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
 func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) != 0 {
 		fmt.Fprintln(stderr, "usage: gofetch update")
@@ -327,6 +357,7 @@ Commands:
   gofetch bench <url...> [--samples N]
   gofetch clean
   gofetch gui [--addr HOST:PORT] [--no-open] [--no-update]
+  gofetch tray [--addr HOST:PORT] [--no-open] [--no-update] [--quit]
   gofetch update
   gofetch version`)
 }

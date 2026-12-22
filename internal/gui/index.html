@@ -3,156 +3,350 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>gofetch</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<script>
+  // Runs before the first paint, so the page does not flash.
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  const systemTheme = () => systemDark.matches ? "dark" : "light";
+  const applyTheme = () => { document.documentElement.dataset.theme = localStorage.getItem("gofetch-theme") || systemTheme(); };
+  applyTheme();
+  systemDark.addEventListener("change", applyTheme);
+</script>
 <style>
+  /* Controls are pills, surfaces use --box. Text is 12, 13 or 16px. Green marks only what is live or selected. */
   :root {
-    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1c1a; --muted: #75716a; --line: #e4e1da;
-    --track: #ecebe6; --accent: #0f7b6c; --accent-ink: #ffffff; --ok: #3f8f3a; --warn: #b7791f; --bad: #c0392b;
+    color-scheme: light;
+    --bg: #ffffff; --side: #f5f6f2; --ink: #1b1e17; --muted: #5b6154; --line: #e0e3da; --track: #e4e7de; --stripe: #f4f5f1; --hover: #ecefe5;
+    --accent: #4d7826; --accent-hover: #42681f; --accent-ink: #ffffff; --accent-text: #3f641f; --select: #e8efdd;
+    --warn: #855000; --warn-fill: #d9921f; --bad: #b3261e; --bad-fill: #d9483e; --danger: #b3261e; --danger-hover: #99201a;
+    --done-fill: #a9b29d; --shadow: 0 16px 40px rgb(20 24 14 / .22); --scrim: rgb(20 24 14 / .42);
+    --pill: 99px; --box: 12px;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe7; --muted: #9a968e; --line: #2e2d2a;
-      --track: #2a2a27; --accent: #3cc2ad; --accent-ink: #0b1a18; --ok: #6cc164; --warn: #e3a645; --bad: #ef6b5b; }
+  :root[data-theme=dark] {
+    color-scheme: dark;
+    --bg: #161814; --side: #1d201a; --ink: #e9ece3; --muted: #a0a796; --line: #2e3229; --track: #343930; --stripe: #1e211b; --hover: #272b23;
+    --accent: #527d2b; --accent-hover: #466c24; --accent-text: #abcf83; --select: #2b3a1d;
+    --warn: #efb85c; --bad: #ff938a; --done-fill: #66705b; --shadow: 0 16px 40px rgb(0 0 0 / .5); --scrim: rgb(0 0 0 / .55);
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
-  header { display: flex; align-items: center; gap: 28px; padding: 18px 32px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
-  .brand { font: 600 17px var(--mono); letter-spacing: -0.02em; }
-  .brand b { color: var(--accent); }
-  nav { display: flex; gap: 4px; }
-  nav button { background: none; border: 0; color: var(--muted); font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
-  nav button.on { color: var(--ink); background: var(--track); font-weight: 600; }
-  nav .count { font: 12px var(--mono); color: var(--accent); margin-left: 4px; }
-  .live { margin-left: auto; font-size: 12px; color: var(--muted); }
-  .live.off { color: var(--bad); }
-  main { max-width: 980px; margin: 0 auto; padding: 28px 32px 80px; }
-  form { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 28px; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
-  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
-  label.grow { flex: 1; min-width: 200px; }
-  input, textarea { font: 13px var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; }
-  input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-  input[type=number] { width: 84px; }
-  textarea { min-height: 96px; resize: vertical; }
-  button.primary { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; padding: 9px 18px; font: 600 13px inherit; cursor: pointer; }
-  button.primary:hover { filter: brightness(1.08); }
-  button.pick { background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 8px 14px; font: 13px inherit; cursor: pointer; }
-  button.pick:hover { border-color: var(--muted); }
-  .formerr { color: var(--bad); font-size: 12px; min-height: 1em; }
-  .empty { color: var(--muted); padding: 20px 0; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 12px; }
-  .top { display: flex; gap: 12px; align-items: baseline; }
-  .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-  .url { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-  .pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--track); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .pill.running { color: var(--accent); } .pill.done { color: var(--ok); } .pill.paused { color: var(--warn); } .pill.error { color: var(--bad); }
-  .bar { height: 8px; background: var(--track); border-radius: 99px; overflow: hidden; margin: 12px 0 8px; }
-  .bar > div { height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
-  .card.done .bar > div { background: var(--ok); }
-  .stats { display: flex; gap: 18px; flex-wrap: wrap; font: 12px var(--mono); color: var(--muted); }
-  .stats b { color: var(--ink); font-weight: 600; }
-  .segs { position: relative; height: 14px; margin-top: 12px; background: var(--track); border-radius: 3px; overflow: hidden; }
-  .seg { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--panel); }
-  .seg > i { display: block; height: 100%; background: var(--accent); opacity: .55; }
-  .seg.done > i { background: var(--ok); opacity: .7; }
-  .seglegend { font-size: 11px; color: var(--muted); margin-top: 4px; }
-  .actions { display: flex; gap: 6px; margin-top: 12px; }
-  .actions button { background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 4px 12px; font: 12px inherit; cursor: pointer; }
-  .actions button:hover { border-color: var(--muted); }
-  .actions button.danger { color: var(--bad); }
-  .err { color: var(--bad); font: 12px var(--mono); margin-top: 8px; word-break: break-word; }
-  .path { font: 12px var(--mono); color: var(--muted); margin-top: 8px; word-break: break-all; }
-  .files { font: 12px var(--mono); color: var(--muted); max-height: 160px; overflow: auto; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
-  .files div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  table { width: 100%; border-collapse: collapse; margin-top: 10px; font: 12px var(--mono); }
-  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
-  td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
-  td.u { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  td.num, th.num { text-align: right; }
-  tr.best td { color: var(--ok); font-weight: 600; }
-  .hidden { display: none; }
-  dialog { width: min(620px, calc(100vw - 32px)); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
-  dialog::backdrop { background: rgb(0 0 0 / .45); }
-  dialog form { border: 0; padding: 0; margin: 0; background: none; }
-  dialog h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
-  dialog p { margin: 0; color: var(--muted); font-size: 13px; }
-  dialog .row { justify-content: flex-end; }
-  dialog button:disabled { opacity: .6; cursor: default; }
+  * { box-sizing: border-box; scrollbar-color: var(--done-fill) transparent; }
+  ::selection { background: var(--accent); color: var(--accent-ink); }
+  body { margin: 0; height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) auto / 212px minmax(0, 1fr); grid-template-areas: "bar bar" "side work" "foot foot";
+    background: var(--bg); color: var(--ink); caret-color: var(--accent); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; overflow: hidden; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  header { grid-area: bar; display: flex; align-items: center; gap: 16px; padding: 8px 16px; background: var(--side); border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 9px; width: 196px; flex: none; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+  .brand img { width: 26px; height: 26px; }
+  .brand b { color: var(--accent-text); font-weight: inherit; margin-left: -9px; }
+  .tools { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .tools button, #filter, #live { height: 32px; border-radius: var(--pill); font-size: 13px; }
+  .tools button { position: relative; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 12px 0 10px; border: 0; background: none; font-weight: 500; white-space: nowrap; transition: background .15s; }
+  .tools button:hover:enabled { background: var(--track); }
+  .tools button:disabled { color: var(--muted); opacity: .6; }
+  .tools .add { background: var(--accent); color: var(--accent-ink); padding: 0 16px 0 12px; margin-right: 6px; font-weight: 600; }
+  .tools .add:disabled { background: var(--track); color: var(--muted); opacity: 1; }
+  .tools .add:hover:enabled { background: var(--accent-hover); }
+  .tools .add:focus-visible { outline-color: var(--accent-ink); outline-offset: -4px; }
+  .tools hr { width: 1px; height: 18px; margin: 0 6px; border: 0; background: var(--line); flex: none; }
+  .right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+  .round { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--pill); background: none; color: var(--muted); transition: background .15s; }
+  .round:hover { background: var(--track); color: var(--ink); }
+  [data-theme=light] #theme .sun, [data-theme=dark] #theme .moon { display: none; }
+  #filter { width: 180px; padding: 0 14px; }
+
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: var(--pill); font-size: 12px; font-weight: 600; white-space: nowrap;
+    color: var(--c); background: color-mix(in oklab, var(--f) 15%, transparent); --c: var(--muted); --f: var(--muted); }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--f); }
+  .pill.running { --c: var(--accent-text); --f: var(--accent); } .pill.done { --c: var(--ink); --f: var(--muted); }
+  .pill.paused { --c: var(--warn); --f: var(--warn-fill); } .pill.error { --c: var(--bad); --f: var(--bad-fill); }
+  #live { padding: 0 14px 0 12px; }
+
+  aside { grid-area: side; background: var(--side); border-right: 1px solid var(--line); padding: 12px 8px; overflow-y: auto; }
+  aside h2 { margin: 18px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  aside h2:first-child { margin-top: 2px; }
+  aside button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 12px; border: 0; border-radius: var(--pill); background: none; text-align: left; white-space: nowrap; }
+  aside button svg { color: var(--muted); }
+  aside button:hover { background: var(--track); }
+  aside button[aria-current] { background: var(--select); font-weight: 600; }
+  aside button[aria-current] svg { color: var(--accent-text); }
+  aside .n { margin-left: auto; color: var(--muted); font-weight: 400; font-size: 12px; }
+
+  main { grid-area: work; display: flex; flex-direction: column; min-height: 0; }
+  #list { flex: 1; min-height: 120px; overflow: auto; position: relative; display: flex; flex-direction: column; padding: 0 6px; }
+  .stale #list, .stale #detail { opacity: .55; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; }
+  #jobs { table-layout: fixed; flex: none; }
+  th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--bg); border-bottom: 1px solid var(--line); text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); }
+  th button { width: 100%; padding: 8px 12px; border: 0; background: none; text-align: inherit; white-space: nowrap; }
+  th button:hover { color: var(--ink); }
+  th svg.i { width: 11px; height: 11px; margin-left: 4px; stroke-width: 2.4; vertical-align: -1px; }
+  th[aria-sort=descending] svg { transform: rotate(180deg); }
+  #jobs td { height: 40px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #jobs tr > :first-child, #jobs th:first-child button { padding-left: 10px; }
+  #jobs th:first-child { padding-left: 0; }
+  #jobs tr > :last-child, #jobs th:last-child button { padding-right: 10px; }
+  #jobs th:last-child { padding-right: 0; }
+  #jobs tbody tr { cursor: default; user-select: none; -webkit-user-select: none; }
+  /* .rest continues the row tints below the last item. */
+  #jobs td:first-child { border-radius: var(--box) 0 0 var(--box); }
+  #jobs td:last-child { border-radius: 0 var(--box) var(--box) 0; }
+  #jobs tbody tr:nth-child(odd) td, .rest div:nth-child(odd), .rest.flip div:nth-child(even) { background: var(--stripe); }
+  .rest.flip div:nth-child(odd) { background: none; }
+  .rest { flex: 1; min-height: 0; overflow: hidden; }
+  .rest div { height: 40px; border-radius: var(--box); }
+  #jobs tbody tr:hover td { background: var(--hover); }
+  #jobs tbody tr[aria-selected=true] td { background: var(--select); }
+  .r { text-align: right; }
+  .file { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .file svg { color: var(--muted); }
+  .file span { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .prog { display: grid; grid-template-columns: 1fr 44px; align-items: center; gap: 10px; }
+  .bar { height: 7px; border-radius: var(--pill); background: var(--track); }
+  .prog span { text-align: right; }
+
+  .empty { position: absolute; inset: 40px 0 0; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 24px; text-align: center; color: var(--muted); }
+  .empty[hidden] { display: none; }
+  .empty b { font-size: 16px; color: var(--ink); font-weight: 600; }
+  .empty p { margin: 0; max-width: 44ch; text-wrap: balance; }
+
+  #detail { height: 272px; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--side); }
+  #detail[hidden] { display: none; }
+  .dhead { display: flex; align-items: center; gap: 12px; padding: 10px 8px 6px 16px; }
+  .dhead h3 { margin: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dhead button { margin-left: auto; display: grid; padding: 8px; border: 0; border-radius: var(--pill); background: none; color: var(--muted); }
+  .dhead button:hover { background: var(--track); color: var(--ink); }
+  .dbody { flex: 1; min-height: 0; overflow: auto; padding: 0 16px 14px; }
+  dl { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 3px 12px; margin: 0 0 12px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  dd.bad { color: var(--bad); }
+  .map { height: 12px; border-radius: var(--pill); background: var(--track); margin-bottom: 10px; }
+  .sub { max-width: 760px; }
+  .sub td { padding: 4px 12px 4px 0; font-variant-numeric: tabular-nums; }
+  .sub th { position: static; background: none; padding: 4px 12px 4px 0; }
+  .sub td.u { overflow-wrap: anywhere; }
+  .sub tr.best td { color: var(--accent-text); font-weight: 600; }
+  .files { font: 12px/1.6 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+
+  footer { grid-area: foot; display: flex; gap: 20px; padding: 5px 16px; border-top: 1px solid var(--line); background: var(--side); font-size: 12px; color: var(--muted); }
+  footer b { color: var(--ink); font-weight: 600; }
+  #hint { margin-left: auto; color: var(--ink); }
+
+  input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: var(--pill); height: 36px; padding: 0 14px; }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  dialog { width: min(560px, calc(100vw - 32px)); padding: 20px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: var(--box); box-shadow: var(--shadow); }
+  dialog::backdrop { background: var(--scrim); }
+  dialog form { display: grid; gap: 14px; }
+  dialog h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+  dialog p { margin: 0; color: var(--muted); max-width: 65ch; }
+  dialog label { display: grid; gap: 5px; font-weight: 500; }
+  dialog input, dialog textarea { width: 100%; font-weight: 400; }
+  dialog textarea { height: 120px; min-height: 80px; padding: 10px 14px; border-radius: var(--box); resize: vertical; }
+  .row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+  .row .grow { flex: 1; min-width: 180px; }
+  .row input[type=number] { width: 110px; padding-right: 8px; }
+  .row.end { justify-content: flex-end; }
+  .btn { height: 36px; padding: 0 16px; border: 1px solid var(--line); border-radius: var(--pill); background: var(--bg); font-weight: 500; }
+  .btn:hover:enabled { background: var(--hover); border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.primary:hover:enabled { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.primary:focus-visible { outline-offset: 2px; }
+  .btn.danger { background: var(--danger); border-color: var(--danger); color: var(--accent-ink); }
+  .btn.danger:hover:enabled { background: var(--danger-hover); border-color: var(--danger-hover); }
+  .btn:disabled { opacity: .6; }
+  dialog textarea.short { height: 76px; min-height: 44px; }
+  dialog label.check { display: flex; align-items: center; gap: 9px; font-weight: 400; }
+  dialog label.check[hidden] { display: none; }
+  dialog label.check input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); }
+  dialog small { font-size: 12px; font-weight: 400; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 10px; }
+  .grid label { align-content: start; }
+  .drop { outline: 3px solid var(--accent); outline-offset: -3px; }
+  .formerr { color: var(--bad); }
+  .formerr:empty { display: none; }
+  #menu { position: fixed; inset: auto; margin: 0; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: var(--box); background: var(--bg); color: var(--ink); box-shadow: var(--shadow); }
+  #menu button { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 12px; border: 0; border-radius: var(--pill); background: none; text-align: left; white-space: nowrap; }
+  #menu svg { color: var(--muted); }
+  #menu button:hover, #menu button:focus { background: var(--select); outline: none; }
+  #menu hr { height: 1px; margin: 5px 12px; border: 0; background: var(--line); }
+  #toast { position: fixed; right: 16px; bottom: 44px; z-index: 5; max-width: min(420px, calc(100vw - 32px)); padding: 11px 14px; border-radius: var(--box); background: var(--danger); color: var(--accent-ink); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+  #toast:empty { display: none; }
+
+  @media (max-width: 1300px) {
+    .tools button:not(.add) { width: 32px; padding: 0; justify-content: center; }
+    .tools button:not(.add) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  }
+  @media (max-width: 1080px) { #jobs .c-started { display: none; } #jobs td.c-left { border-radius: 0 var(--box) var(--box) 0; } #filter { width: 130px; } .brand { width: auto; } }
+  @media (max-width: 860px) {
+    body { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); grid-template-areas: "bar" "side" "work" "foot"; }
+    header { flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px; }
+    .tools { order: 3; width: 100%; }
+    aside nav { display: flex; gap: 4px; }
+    aside { padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+    aside h2 { display: none; }
+    aside button { width: auto; flex: none; }
+    .c-left, .c-size { display: none; }
+    #jobs td.c-speed { border-radius: 0 var(--box) var(--box) 0; }
+    #hint { display: none; }
+  }
+  @media (max-width: 560px) {
+    .c-speed { display: none; }
+    .right { flex: 1; gap: 4px; justify-content: flex-end; }
+    #filter { flex: 1; width: 60px; max-width: 130px; margin-right: 2px; }
+    #jobs td.c-status { border-radius: 0 var(--box) var(--box) 0; }
+    #jobs td:not(:first-child), #jobs th:not(:first-child) button { padding-inline: 8px; }
+    #jobs .c-progress { width: 26%; } #jobs .c-status { width: 124px; }
+    .prog { grid-template-columns: 1fr; gap: 3px; } .prog span { order: -1; text-align: left; font-size: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="again" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9M20 4v5h-5"/></symbol>
+  <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3.5 3 3-2.5 5 4"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2.5 3h8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7L12 17"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="pauseall" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
+  <symbol id="clear" viewBox="0 0 24 24"><path d="M4 6h16M4 12h8M4 18h6M14 16l2.5 2.5L21 14"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></symbol>
+  <symbol id="all" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="active" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></symbol>
+  <symbol id="unfinished" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="finished" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></symbol>
+  <symbol id="video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></symbol>
+  <symbol id="music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+  <symbol id="archive" viewBox="0 0 24 24"><path d="M4 8v12h16V8M3 4h18v4H3zM10 12h4"/></symbol>
+  <symbol id="document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="program" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 13l2 2-2 2M12 17h4"/></symbol>
+  <symbol id="other" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+  <symbol id="mirror" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9s.5-6 3.5-9z"/></symbol>
+  <symbol id="bench" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/><circle cx="12" cy="14" r="1.5"/></symbol>
+</svg>
+
 <header>
-  <div class="brand">go<b>fetch</b></div>
-  <nav>
-    <button data-tab="download" class="on">Downloads<span class="count" id="c-download"></span></button>
-    <button data-tab="mirror">Mirror<span class="count" id="c-mirror"></span></button>
-    <button data-tab="bench">Benchmark<span class="count" id="c-bench"></span></button>
-  </nav>
-  <div class="live" id="live">connecting…</div>
+  <div class="brand"><img src="/favicon.svg" alt="">go<b>fetch</b></div>
+  <div class="tools" role="toolbar" aria-label="Actions">
+    <button class="add" data-act="add"><svg class="i"><use href="#add"/></svg><span id="addlabel">Add URL</span></button>
+    <button data-act="resume" disabled><svg class="i"><use href="#play"/></svg><span>Resume</span></button>
+    <button data-act="pause" disabled><svg class="i"><use href="#pause"/></svg><span id="pauselabel">Pause</span></button>
+    <button data-act="replace" disabled><svg class="i"><use href="#link"/></svg><span>Replace link</span></button>
+    <button data-act="remove" disabled><svg class="i"><use href="#trash"/></svg><span>Remove</span></button>
+    <hr>
+    <button data-act="pauseall" disabled><svg class="i"><use href="#pauseall"/></svg><span id="pausealllabel">Pause all</span></button>
+    <button data-act="clear" disabled><svg class="i"><use href="#clear"/></svg><span>Clear finished</span></button>
+  </div>
+  <div class="right">
+    <input id="filter" type="search" placeholder="Filter list" aria-label="Filter list" autocomplete="off">
+    <button class="round" data-act="settings" aria-label="Settings" title="Settings"><svg class="i"><use href="#gear"/></svg></button>
+    <button id="theme" class="round" data-act="theme" aria-label="Switch between light and dark theme" title="Switch between light and dark theme"><svg class="i sun"><use href="#sun"/></svg><svg class="i moon"><use href="#moon"/></svg></button>
+    <span class="pill" id="live" role="status">Connecting</span>
+  </div>
 </header>
+<aside><nav id="nav" aria-label="Categories"></nav></aside>
 <main>
-  <section id="tab-download">
-    <form id="f-download">
-      <div class="row">
-        <label class="grow">URL<input name="url" placeholder="https://example.com/file.iso" required autocomplete="off"></label>
-        <label>Connections<input name="workers" type="number" min="1" max="64" value="8"></label>
-      </div>
-      <div class="row">
-        <label class="grow">Save to (file or folder)<input name="output" placeholder="~/Downloads"></label>
-        <button type="button" class="pick" data-pick-for="f-download">Browse…</button>
-        <button class="primary">Download</button>
-      </div>
-      <div class="formerr"></div>
-    </form>
-    <div id="l-download"></div>
-  </section>
-  <section id="tab-mirror" class="hidden">
-    <form id="f-mirror">
-      <div class="row">
-        <label class="grow">Site URL<input name="url" placeholder="https://example.com/docs/" required autocomplete="off"></label>
-        <label>Depth<input name="depth" type="number" min="0" max="20" value="2"></label>
-        <label>Workers<input name="workers" type="number" min="1" max="64" value="4"></label>
-      </div>
-      <div class="row">
-        <label class="grow">Save to folder<input name="output" placeholder="~/Downloads/mirror-&lt;host&gt;"></label>
-        <button type="button" class="pick" data-pick-for="f-mirror">Browse…</button>
-        <button class="primary">Mirror</button>
-      </div>
-      <div class="formerr"></div>
-    </form>
-    <div id="l-mirror"></div>
-  </section>
-  <section id="tab-bench" class="hidden">
-    <form id="f-bench">
-      <label>Mirror URLs, one per line<textarea name="urls" required placeholder="https://mirror-a.example/file.iso&#10;https://mirror-b.example/file.iso"></textarea></label>
-      <div class="row">
-        <label>Samples per URL<input name="samples" type="number" min="1" max="10" value="1"></label>
-        <button class="primary">Run benchmark</button>
-      </div>
-      <div class="formerr"></div>
-    </form>
-    <div id="l-bench"></div>
+  <div id="list">
+    <table id="jobs" role="grid" aria-multiselectable="true"><thead></thead><tbody></tbody></table>
+    <div class="rest" id="rest" aria-hidden="true"></div>
+    <div class="empty" id="empty"></div>
+  </div>
+  <section id="detail" aria-label="Details" hidden>
+    <div class="dhead"><h3 id="dname"></h3><span id="dpill"></span><button data-act="close" aria-label="Close details"><svg class="i"><use href="#close"/></svg></button></div>
+    <div class="dbody"><div id="dinfo"></div><div id="dmap"></div><div id="dmore"></div></div>
   </section>
 </main>
-<dialog id="d-replace" aria-labelledby="replace-title">
-  <form id="f-replace">
-    <h3 id="replace-title"></h3>
-    <p>Paste a fresh link to the same file. It is compared with what you already have, and the download only continues if they match.</p>
-    <label>New link<input name="url" type="url" placeholder="https://" required autocomplete="off"></label>
-    <div class="formerr" role="alert"></div>
-    <div class="row">
-      <button type="button" class="pick" id="replace-cancel">Cancel</button>
-      <button class="primary">Check and resume</button>
-    </div>
-  </form>
-</dialog>
+<footer class="num"><span id="total"></span><span id="speed"></span><span id="hint"></span></footer>
+<div id="menu" popover role="menu" aria-label="Download options"></div>
+<div id="toast" role="alert"></div>
+
+<dialog id="d-download" aria-labelledby="t-download"><form>
+  <h3 id="t-download">Add downloads</h3>
+  <label>Links, one per line<textarea class="short" name="url" placeholder="https://example.com/file.iso" required autocomplete="off" spellcheck="false"></textarea></label>
+  <div class="row">
+    <label class="grow">Save to (file or folder)<input name="output" placeholder="~/Downloads"></label>
+    <button type="button" class="btn" data-pick aria-label="Select folder">Select</button>
+    <label>Connections<input name="workers" type="number" min="1" max="64" value="8"></label>
+  </div>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn" name="paused" value="1">Add paused</button><button class="btn primary">Download</button></div>
+</form></dialog>
+<dialog id="d-mirror" aria-labelledby="t-mirror"><form>
+  <h3 id="t-mirror">Mirror a site</h3>
+  <label>Site URL<input name="url" placeholder="https://example.com/docs/" required autocomplete="off"></label>
+  <div class="row">
+    <label class="grow">Save to folder<input name="output" placeholder="~/Downloads/mirror-&lt;host&gt;"></label>
+    <button type="button" class="btn" data-pick aria-label="Select folder">Select</button>
+  </div>
+  <div class="row">
+    <label>Depth<input name="depth" type="number" min="0" max="20" value="2"></label>
+    <label>Workers<input name="workers" type="number" min="1" max="64" value="4"></label>
+  </div>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Mirror</button></div>
+</form></dialog>
+<dialog id="d-bench" aria-labelledby="t-bench"><form>
+  <h3 id="t-bench">Benchmark mirrors</h3>
+  <label>Mirror URLs, one per line<textarea name="url" required placeholder="https://mirror-a.example/file.iso&#10;https://mirror-b.example/file.iso"></textarea></label>
+  <div class="row"><label>Samples per URL<input name="samples" type="number" min="1" max="10" value="1"></label></div>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Run benchmark</button></div>
+</form></dialog>
+<dialog id="d-replace" aria-labelledby="t-replace"><form>
+  <h3 id="t-replace"></h3>
+  <p>Paste a fresh link to the same file. It is compared with what you already have, and the download only continues if they match.</p>
+  <label>New link<input name="url" type="url" placeholder="https://" required autocomplete="off"></label>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Check and resume</button></div>
+</form></dialog>
+<dialog id="d-remove" aria-labelledby="t-remove"><form>
+  <h3 id="t-remove"></h3>
+  <p id="p-remove"></p>
+  <label class="check" id="l-remove"><input type="checkbox" name="file"><span></span></label>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn danger">Remove</button></div>
+</form></dialog>
+<dialog id="d-settings" aria-labelledby="t-settings"><form>
+  <h3 id="t-settings">Settings</h3>
+  <div class="row">
+    <label class="grow">Download folder<input name="output" placeholder="~/Downloads" autocomplete="off"></label>
+    <button type="button" class="btn" data-pick aria-label="Select folder">Select</button>
+  </div>
+  <div class="grid">
+    <label>Downloads at once<input name="maxActive" type="number" min="0" max="100" required><small>The rest wait in a queue. 0 means no limit.</small></label>
+    <label>Speed limit in MiB/s<input name="speed" type="number" min="0" step="any" required><small>For all downloads together. 0 means no limit.</small></label>
+    <label>Connections per download<input name="workers" type="number" min="1" max="64" required><small>Can be changed for each download.</small></label>
+    <label>Automatic retries<input name="retries" type="number" min="0" max="1000" required><small>When the connection or the server fails.</small></label>
+  </div>
+  <label class="check"><input type="checkbox" name="continue">Continue unfinished downloads when gofetch starts</label>
+  <label class="check"><input type="checkbox" name="notify">Notify me when a download finishes or fails</label>
+  <div class="formerr" role="alert"></div>
+  <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Save</button></div>
+</form></dialog>
+
 <script>
 "use strict";
+const $ = s => document.querySelector(s);
 const m = location.hash.match(/t=(\w+)/);
 if (m) { localStorage.setItem("gofetch-token", m[1]); history.replaceState(null, "", location.pathname); }
 const token = localStorage.getItem("gofetch-token") || "";
-let page = "";
-const speeds = {}; // id -> {done, at, bps}
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -160,12 +354,13 @@ async function api(path, body) {
     headers: { "X-Gofetch-Token": token, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+  if (!res.ok) throw Object.assign(new Error((await res.text()).trim() || res.statusText), { status: res.status });
   return res.json();
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const base = p => String(p || "").split(/[\\/]/).pop();
+const icon = n => `<svg class="i" aria-hidden="true"><use href="#${n}"/></svg>`;
 function bytes(n) {
   if (!(n > 0)) return "0 B";
   const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0;
@@ -178,185 +373,494 @@ function dur(s) {
   const h = Math.floor(s / 3600), mi = Math.floor(s % 3600 / 60), se = s % 60;
   return h ? `${h}h ${mi}m` : mi ? `${mi}m ${se}s` : `${se}s`;
 }
+function when(t) {
+  const d = new Date(t);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+// Skipping unchanged HTML keeps focus and text selection across polls.
+function put(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
 
-function speedOf(j) {
+const speeds = {}; // id -> {parts, at, bps}
+function trackSpeed(j) {
   const now = performance.now(), prev = speeds[j.id];
-  if (j.status !== "running") { delete speeds[j.id]; return 0; }
-  if (!prev) { speeds[j.id] = { done: j.done, at: now, bps: 0 }; return 0; }
+  if (j.status !== "running") { delete speeds[j.id]; return; }
+  const parts = new Map((j.segments || []).map(s => [s.start, s.written]));
+  if (!prev) { speeds[j.id] = { parts, at: now, bps: 0 }; return; }
   const dt = (now - prev.at) / 1000;
-  if (dt >= 0.5) {
-    const inst = Math.max(0, (j.done - prev.done) / dt);
-    prev.bps = prev.bps ? prev.bps * 0.7 + inst * 0.3 : inst;
-    prev.done = j.done; prev.at = now;
+  if (dt < 0.5) return;
+  // A new part can bring bytes from an earlier run, which are not speed.
+  let got = 0;
+  for (const [start, written] of parts) if (prev.parts.has(start)) got += Math.max(0, written - prev.parts.get(start));
+  const inst = got / dt;
+  prev.bps = prev.bps ? prev.bps * 0.7 + inst * 0.3 : inst;
+  prev.parts = parts; prev.at = now;
+}
+const bps = j => speeds[j.id]?.bps || 0;
+const left = j => j.status === "running" && j.total > 0 && bps(j) > 0 ? (j.total - j.done) / bps(j) : Infinity;
+const pct = j => j.status === "done" ? 100 : j.total > 0 ? Math.min(100, j.done / j.total * 100) : 0;
+
+const TYPES = {
+  video: ["Video", "mp4 mkv avi mov webm m4v wmv flv ts mpg mpeg m2ts"],
+  music: ["Music", "mp3 flac wav aac m4a ogg opus wma aiff"],
+  image: ["Pictures", "jpg jpeg png gif webp heic avif bmp tiff"],
+  archive: ["Compressed", "zip rar 7z gz tgz bz2 xz zst tar"],
+  document: ["Documents", "pdf doc docx xls xlsx ppt pptx txt md csv epub odt rtf"],
+  program: ["Programs", "exe msi dmg pkg deb rpm appimage apk iso img jar"],
+  other: ["Other", ""],
+};
+const typeByExt = {};
+for (const t in TYPES) for (const e of TYPES[t][1].split(" ")) if (e) typeByExt[e] = t;
+const typeOf = j => typeByExt[base(j.output).split(".").pop().toLowerCase()] || "other";
+
+const isDl = j => j.kind === "download";
+const VIEWS = {
+  all: { label: "All downloads", kind: "download", test: isDl },
+  active: { label: "Downloading", kind: "download", test: j => isDl(j) && (j.status === "running" || j.status === "queued") },
+  unfinished: { label: "Unfinished", kind: "download", test: j => isDl(j) && (j.status === "paused" || j.status === "error") },
+  finished: { label: "Finished", kind: "download", test: j => isDl(j) && j.status === "done" },
+};
+for (const t in TYPES) VIEWS[t] = { label: TYPES[t][0], kind: "download", test: j => isDl(j) && typeOf(j) === t };
+VIEWS.mirror = { label: "Site mirrors", kind: "mirror", test: j => j.kind === "mirror" };
+VIEWS.bench = { label: "Benchmarks", kind: "bench", test: j => j.kind === "bench" };
+const GROUPS = [["Downloads", ["all", "active", "unfinished", "finished"]], ["File types", Object.keys(TYPES)], ["Tools", ["mirror", "bench"]]];
+
+const LABELS = { running: { download: "Downloading", mirror: "Mirroring", bench: "Testing" }, paused: { download: "Paused" } };
+const statusOf = j => j.status === "queued" ? (j.retry ? "Retrying" : "Waiting") : LABELS[j.status]?.[j.kind] || { paused: "Stopped", error: "Failed", done: "Finished" }[j.status] || j.status;
+const pill = j => `<span class="pill ${j.retry && j.status === "queued" ? "paused" : esc(j.status)}">${esc(statusOf(j))}</span>`;
+
+const FILL = { running: "var(--accent)", queued: "var(--done-fill)", done: "var(--done-fill)", paused: "var(--warn-fill)", error: "var(--bad-fill)" };
+// Paints each part where it sits in the file.
+function fill(j) {
+  const c = FILL[j.status];
+  if (j.status === "done") return c;
+  if (!(j.total > 0)) return "var(--track)";
+  const at = n => (n / j.total * 100).toFixed(2) + "%";
+  const stops = (j.segments || []).filter(s => s.written > 0)
+    .map(s => [at(s.start), at(Math.min(j.total, s.start + s.written))])
+    .map(([a, b]) => `var(--track) ${a}, ${c} ${a}, ${c} ${b}, var(--track) ${b}`);
+  return stops.length ? `linear-gradient(90deg, ${stops.join(", ")})` : "var(--track)";
+}
+
+const fastest = j => j.status === "done" && j.results?.[0] && !j.results[0].Error ? j.results[0].ThroughputBps : 0;
+const benchName = j => { let h = j.url; try { h = new URL(j.url).host; } catch {} return j.total > 1 ? `${h} and ${j.total - 1} more` : h; };
+const nameOf = j => isDl(j) ? base(j.output) : j.kind === "mirror" ? j.url : benchName(j);
+const name = { id: "name", label: "Name", val: j => nameOf(j).toLowerCase(), html: j => `<div class="file">${icon(isDl(j) ? typeOf(j) : j.kind)}<span title="${esc(nameOf(j))}">${esc(nameOf(j))}</span></div>` };
+const status = { id: "status", label: "Status", w: "136px", val: statusOf, html: pill };
+const started = { id: "started", label: "Started", w: "118px", val: j => Date.parse(j.started), html: j => when(j.started) };
+const COLS = {
+  download: [name,
+    { id: "size", label: "Size", w: "96px", r: 1, val: j => j.total, html: j => j.total > 0 ? bytes(j.total) : "–" },
+    { id: "progress", label: "Progress", w: "20%", val: pct, html: j => `<div class="prog"><div class="bar" style="background:${fill(j)}"></div><span>${j.total > 0 || j.status === "done" ? (Math.floor(pct(j) * 10) / 10).toFixed(pct(j) < 100 ? 1 : 0) + "%" : "–"}</span></div>` },
+    status,
+    { id: "speed", label: "Speed", w: "104px", r: 1, val: bps, html: j => bps(j) > 0 ? bytes(bps(j)) + "/s" : "–" },
+    { id: "left", label: "Time left", w: "92px", r: 1, val: left, html: j => dur(left(j)) },
+    started],
+  mirror: [name, { id: "files", label: "Files saved", w: "110px", r: 1, val: j => j.done, html: j => j.done }, status, started],
+  bench: [name, { id: "tested", label: "Tested", w: "90px", r: 1, val: j => j.done, html: j => `${j.done} of ${j.total}` },
+    { id: "best", label: "Fastest", w: "120px", r: 1, val: fastest, html: j => fastest(j) ? bytes(fastest(j)) + "/s" : "–" }, status, started],
+};
+const EMPTY = {
+  download: ["No downloads yet", "Press Add URL, or paste a link anywhere on this page."],
+  mirror: ["No site mirrors yet", "Mirror a site to save its pages and files for offline use."],
+  bench: ["No benchmarks yet", "Paste a few links to the same file to find the fastest one."],
+};
+const ADD = { download: "Add URL", mirror: "Mirror site", bench: "Benchmark" };
+
+let cfg = {}, page = "", jobs = [], loaded = false, view = "all", sort = null, picked = new Set(), anchor = "", closed = false, conn = "wait", headKey = "";
+const rows = new Map();
+const kind = () => VIEWS[view].kind;
+const chosen = () => jobs.filter(j => picked.has(j.id));
+const canPause = j => (j.status === "running" && !j.external) || j.status === "queued";
+const canStart = j => j.status === "queued";
+const stopped = j => j.status !== "running" && j.status !== "queued";
+const canOpen = j => isDl(j) && j.status === "done" && !["program", "other"].includes(typeOf(j));
+const canResume = j => isDl(j) && j.taskPath && (j.status === "paused" || j.status === "error");
+
+function visible() {
+  const q = $("#filter").value.trim().toLowerCase();
+  const list = jobs.filter(j => VIEWS[view].test(j) && (!q || (nameOf(j) + " " + j.url).toLowerCase().includes(q)));
+  const col = sort && COLS[kind()].find(c => c.id === sort.id);
+  if (col) list.sort((a, b) => { const x = col.val(a), y = col.val(b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir; });
+  return list;
+}
+
+function render() {
+  put($("#nav"), GROUPS.map(([title, ids]) => `<h2>${title}</h2>` + ids.map(id => {
+    const n = jobs.filter(VIEWS[id].test).length;
+    return `<button data-view="${id}"${id === view ? ' aria-current="true"' : ""}>${icon(id)}${VIEWS[id].label}<span class="n num">${n || ""}</span></button>`;
+  }).join("")).join(""));
+
+  const cols = COLS[kind()], body = $("#jobs tbody");
+  const hk = kind() + JSON.stringify(sort);
+  if (hk !== headKey) {
+    if (!headKey.startsWith(kind())) { body.replaceChildren(); rows.clear(); }
+    headKey = hk;
+    put($("#jobs thead"), `<tr>${cols.map(c => {
+      const on = sort?.id === c.id;
+      return `<th class="c-${c.id}${c.r ? " r" : ""}"${c.w ? ` style="width:${c.w}"` : ""}${on ? ` aria-sort="${sort.dir > 0 ? "ascending" : "descending"}"` : ""}><button data-sort="${c.id}">${c.label}${on ? icon("up") : ""}</button></th>`;
+    }).join("")}</tr>`);
   }
-  return prev.bps;
+
+  const list = visible(), ids = new Set(list.map(j => j.id));
+  for (const id of picked) if (!ids.has(id)) picked.delete(id);
+  for (const [id, tr] of rows) if (!ids.has(id)) { tr.remove(); rows.delete(id); }
+  const stop = list.find(j => picked.has(j.id)) || list[0];
+  list.forEach((j, i) => {
+    let tr = rows.get(j.id);
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.dataset.id = j.id;
+      for (const c of cols) tr.insertCell().className = `c-${c.id} num${c.r ? " r" : ""}`;
+      rows.set(j.id, tr);
+    }
+    cols.forEach((c, k) => put(tr.cells[k], String(c.html(j))));
+    tr.setAttribute("aria-selected", picked.has(j.id));
+    tr.tabIndex = j === stop ? 0 : -1;
+    if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+  });
+
+  const online = conn === "on" || conn === "update";
+  const none = conn !== "wait" && !online ? ["Can't load your downloads", $("#hint").textContent]
+    : !loaded ? ["Loading downloads", ""]
+    : jobs.some(j => j.kind === kind()) ? ["Nothing here", $("#filter").value ? "No item matches the filter." : `No item under ${VIEWS[view].label} right now.`]
+    : EMPTY[kind()];
+  $("#empty").hidden = list.length > 0;
+  $("#rest").hidden = !list.length;
+  $("#rest").classList.toggle("flip", list.length % 2 === 1);
+  put($("#empty"), `<b>${esc(none[0])}</b><p>${esc(none[1])}</p>`);
+
+  const sel = chosen(), all = jobs.filter(j => j.kind === kind());
+  const enable = (act, ok) => { $(`.tools [data-act=${act}]`).disabled = !online || !ok; };
+  enable("add", true);
+  enable("resume", sel.some(j => canResume(j) || canStart(j)));
+  enable("pause", sel.some(canPause));
+  enable("replace", sel.length === 1 && canResume(sel[0]));
+  enable("remove", sel.some(stopped));
+  enable("pauseall", all.some(canPause));
+  enable("clear", all.some(j => j.status === "done"));
+  $("#addlabel").textContent = ADD[kind()];
+  $("#pauselabel").textContent = kind() === "download" ? "Pause" : "Stop";
+  $("#pausealllabel").textContent = kind() === "download" ? "Pause all" : "Stop all";
+
+  document.querySelectorAll(".tools button").forEach(b => { b.title = b.textContent.trim(); });
+
+  const running = jobs.filter(j => j.status === "running");
+  put($("#total"), sel.length > 1 ? `<b>${sel.length}</b> selected` : `<b>${list.length}</b> item${list.length === 1 ? "" : "s"}`);
+  put($("#speed"), online && running.length ? `<b>${running.length}</b> running at <b>${bytes(running.filter(isDl).reduce((n, j) => n + bps(j), 0))}/s</b>${cfg.speedKiB ? `, limited to ${bytes(cfg.speedKiB * 1024)}/s` : ""}` : "");
+  $("#detail").hidden = closed || sel.length !== 1;
+  if (!$("#detail").hidden) renderDetail(sel[0]);
 }
 
-const statusLabel = (j) => j.status === "paused" && j.kind !== "download" ? "stopped" : j.status;
-
-function actions(j) {
-  const b = [];
-  if (j.status === "running" && !j.external) b.push(`<button data-act="pause" data-id="${j.id}">${j.kind === "download" ? "Pause" : "Stop"}</button>`);
-  const unfinished = j.kind === "download" && j.taskPath && (j.status === "paused" || j.status === "error");
-  if (unfinished) b.push(`<button data-act="resume" data-id="${j.id}">Resume</button>
-    <button data-act="replace" data-id="${j.id}" data-name="${esc(base(j.output))}">Replace link</button>
-    <button class="danger" data-act="discard" data-id="${j.id}">Discard</button>`);
-  else if (j.status !== "running") b.push(`<button data-act="remove" data-id="${j.id}">Clear</button>`);
-  return `<div class="actions">${b.join("")}</div>`;
-}
-
-function downloadCard(j) {
-  const pct = j.total > 0 ? Math.min(100, j.done / j.total * 100) : 0;
-  const bps = speedOf(j);
-  const active = (j.segments || []).filter(s => !s.done).length;
-  const segs = j.total > 0 ? (j.segments || []).map(s => {
-    const size = s.end - s.start + 1;
-    return `<div class="seg ${s.done ? "done" : ""}" style="left:${s.start / j.total * 100}%;width:${size / j.total * 100}%"><i style="width:${Math.min(100, s.written / size * 100)}%"></i></div>`;
-  }).join("") : "";
-  const n = (j.segments || []).length;
-  return `<div class="card ${j.status}">
-    <div class="top"><div class="name">${esc(base(j.output))}</div><span class="pill ${j.status}">${esc(j.status)}</span></div>
-    <div class="url" title="${esc(j.url)}">${esc(j.url)}</div>
-    <div class="bar"><div style="width:${pct}%"></div></div>
-    <div class="stats">
-      <span><b>${pct.toFixed(1)}%</b></span>
-      <span>${bytes(j.done)} / ${j.total > 0 ? bytes(j.total) : "?"}</span>
-      ${j.status === "running" ? `<span><b>${bytes(bps)}/s</b></span><span>ETA ${bps > 0 ? dur((j.total - j.done) / bps) : "–"}</span><span>${active} active</span>` : ""}
-    </div>
-    ${segs ? `<div class="segs">${segs}</div><div class="seglegend">${n} part${n === 1 ? "" : "s"} · idle connections split the slowest part</div>` : ""}
-    ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
-    <div class="path">${esc(j.output)}${j.external ? " · running in another gofetch" : ""}</div>
-    ${actions(j)}
-  </div>`;
-}
-
-function mirrorCard(j) {
-  const files = (j.files || []).slice().reverse().map(f => `<div title="${esc(f)}">${esc(f)}</div>`).join("");
-  return `<div class="card ${j.status}">
-    <div class="top"><div class="name">${esc(j.url)}</div><span class="pill ${j.status}">${esc(statusLabel(j))}</span></div>
-    <div class="url">${esc(j.output)}</div>
-    <div class="stats" style="margin-top:10px"><span><b>${j.done}</b> files saved</span>${j.skipped ? `<span>${j.skipped} off-site links skipped</span>` : ""}</div>
-    ${files ? `<div class="files">${files}</div>` : ""}
-    ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
-    ${actions(j)}
-  </div>`;
-}
-
-function benchCard(j) {
-  const rows = (j.results || []).map((r, i) => {
-    const best = j.status === "done" && i === 0 && !r.Error;
-    return `<tr class="${best ? "best" : ""}"><td>${j.status === "done" ? i + 1 : ""}</td><td class="u" title="${esc(r.URL)}">${esc(r.URL)}</td>
-      <td>${r.Error ? `<span style="color:var(--bad)">${esc(r.Error)}</span>` : esc(r.StatusCode)}</td>
-      <td class="num">${r.Error ? "" : Math.round(r.Latency / 1e6) + " ms"}</td>
-      <td class="num">${r.Error ? "" : (r.ThroughputBps / 1048576).toFixed(2) + " MiB/s"}</td></tr>`;
-  }).join("");
-  return `<div class="card ${j.status}">
-    <div class="top"><div class="name">${j.total} mirror${j.total == 1 ? "" : "s"}</div><span class="pill ${j.status}">${esc(statusLabel(j))}</span></div>
-    <div class="stats" style="margin-top:6px"><span><b>${j.done}</b> / ${j.total} tested</span></div>
-    ${rows ? `<table><tr><th>#</th><th>URL</th><th>Status</th><th class="num">Latency</th><th class="num">Speed</th></tr>${rows}</table>` : ""}
-    ${actions(j)}
-  </div>`;
-}
-
-const empty = { download: "No downloads yet. Paste a URL above.", mirror: "No mirrors yet.", bench: "No benchmarks yet. Paste a few mirror links for the same file." };
-const cards = { download: downloadCard, mirror: mirrorCard, bench: benchCard };
-
-function render(state) {
-  for (const kind of ["download", "mirror", "bench"]) {
-    const jobs = state.jobs.filter(j => j.kind === kind);
-    document.getElementById("l-" + kind).innerHTML = jobs.length ? jobs.map(cards[kind]).join("") : `<div class="empty">${empty[kind]}</div>`;
-    const running = jobs.filter(j => j.status === "running").length;
-    document.getElementById("c-" + kind).textContent = running ? running : "";
+function renderDetail(j) {
+  put($("#dname"), esc(nameOf(j)));
+  put($("#dpill"), pill(j));
+  const info = [];
+  if (j.error) info.push([j.status === "queued" ? "Last error" : "Error", j.error, "bad"]);
+  if (j.kind !== "bench") info.push(["Link", j.url], ["Saved to", j.output]);
+  if (isDl(j)) info.push(["Received", `${bytes(j.done)} of ${j.total > 0 ? bytes(j.total) : "unknown size"}`]);
+  if (j.external) info.push(["Note", "Running in another gofetch. Pause it there."]);
+  if (j.skipped) info.push(["Skipped", `${j.skipped} off-site links`]);
+  put($("#dinfo"), info.length ? `<dl class="num">${info.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c || ""}">${esc(v)}</dd>`).join("")}</dl>` : "");
+  put($("#dmap"), isDl(j) && j.total > 0 ? `<div class="map" role="img" aria-label="Downloaded parts of the file" style="background:${fill(j)}"></div>` : "");
+  let more = "";
+  if (isDl(j) && j.segments?.length && j.total > 0) {
+    more = `<table class="sub"><tr><th>Part</th><th>Position</th><th class="r">Received</th><th class="r">Size</th><th class="r">Done</th></tr>${j.segments.map((s, i) => {
+      const size = s.end - s.start + 1;
+      return `<tr><td>${i + 1}</td><td>${bytes(s.start)}</td><td class="r">${bytes(s.written)}</td><td class="r">${bytes(size)}</td><td class="r">${s.done ? 100 : Math.min(99, Math.floor(s.written / size * 100))}%</td></tr>`;
+    }).join("")}</table>`;
+  } else if (j.kind === "mirror") {
+    more = `<div class="files">${(j.files || []).slice().reverse().map(f => `<div>${esc(f)}</div>`).join("")}</div>`;
+  } else if (j.kind === "bench" && j.results?.length) {
+    more = `<table class="sub"><tr><th>URL</th><th>Status</th><th class="r">Latency</th><th class="r">Speed</th></tr>${j.results.map((r, i) =>
+      `<tr class="${i === 0 && fastest(j) ? "best" : ""}"><td class="u">${esc(r.URL)}</td><td>${esc(r.Error || r.StatusCode)}</td>
+       <td class="r">${r.Error ? "–" : Math.round(r.Latency / 1e6) + " ms"}</td><td class="r">${r.Error ? "–" : bytes(r.ThroughputBps) + "/s"}</td></tr>`).join("")}</table>`;
   }
+  put($("#dmore"), more);
 }
 
-async function poll() {
-  const live = document.getElementById("live");
+const CONN = { wait: ["Connecting", ""], on: ["Online", "running"], update: ["Update ready", "paused"], off: ["Offline", "error"], denied: ["No access", "error"], fault: ["Error", "error"] };
+const HINTS = { off: "Start it again with: gofetch tray", denied: "Open the link gofetch printed when it started." };
+const explain = e => e instanceof TypeError ? "gofetch is offline. " + HINTS.off : e.message; // fetch throws TypeError
+function setConn(c, hint) {
+  conn = c;
+  const live = $("#live");
+  if (live.textContent !== CONN[c][0]) live.textContent = CONN[c][0];
+  live.className = "pill " + CONN[c][1];
+  live.title = $("#hint").textContent = hint || HINTS[c] || "";
+  document.body.classList.toggle("stale", c === "off" || c === "denied" || c === "fault");
+}
+
+async function refresh() {
   try {
     const state = await api("/api/state");
     if (page && page !== state.page) return location.reload(); // gofetch was updated under this tab
     page = state.page;
-    render(state);
-    live.textContent = state.updated ? `${state.updated} installed, restart gofetch to use it` : "connected"; live.classList.remove("off");
+    jobs = state.jobs;
+    cfg = state.settings;
+    loaded = true;
+    jobs.filter(isDl).forEach(trackSpeed);
+    setConn(state.updated ? "update" : "on", state.updated && `${state.updated} is installed. Restart gofetch to use it.`);
   } catch (e) {
-    live.textContent = e instanceof TypeError ? "gofetch is not running" : e.message;
-    live.classList.add("off");
+    if (e instanceof TypeError) setConn("off");
+    else if (e.status === 403) setConn("denied", e.message);
+    else setConn("fault", e.message);
   }
-  setTimeout(poll, 700);
+  render();
 }
+async function poll() { try { if (!document.hidden) await refresh(); } finally { setTimeout(poll, 700); } }
 
-document.querySelector("nav").addEventListener("click", e => {
-  const btn = e.target.closest("button[data-tab]");
-  if (!btn) return;
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b === btn));
-  for (const t of ["download", "mirror", "bench"]) document.getElementById("tab-" + t).classList.toggle("hidden", t !== btn.dataset.tab);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+let toastTimer;
+function toast(msg) {
+  $("#toast").textContent = msg;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 6000);
+}
+async function each(list, fn) {
+  const failed = (await Promise.allSettled(list.map(fn))).filter(r => r.status === "rejected");
+  if (failed.length) toast(explain(failed[0].reason));
+  await refresh();
+}
+const pause = j => api(`/api/jobs/${j.id}/pause`, {});
+const clear = j => api(`/api/jobs/${j.id}/remove`, {});
+
+let target = null; // jobs the open dialog acts on
+function openDialog(id, url) {
+  const d = $("#d-" + id), f = d.querySelector("form");
+  f.querySelector(".formerr").textContent = "";
+  if (f.elements.url) f.elements.url.value = url || "";
+  if (id === "download") {
+    f.elements.workers.value = cfg.workers;
+    f.elements.output.placeholder = cfg.folder || "~/Downloads";
+  }
+  d.showModal();
+}
+const ACTS = {
+  folder: () => each(chosen().slice(0, 1), j => api(`/api/jobs/${j.id}/reveal`, {})),
+  copy: () => navigator.clipboard.writeText(chosen().map(j => j.url).join("\n")).catch(() => toast("The browser did not allow copying.")),
+  theme: () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    // Matching the system again means following it again.
+    if (next === systemTheme()) localStorage.removeItem("gofetch-theme");
+    else localStorage.setItem("gofetch-theme", next);
+    applyTheme();
+  },
+  add: () => openDialog(kind()),
+  resume: () => each(chosen().filter(j => canResume(j) || canStart(j)), j => api("/api/resume", { id: j.id })),
+  pause: () => each(chosen().filter(canPause), pause),
+  pauseall: () => each(jobs.filter(j => j.kind === kind() && canPause(j)), pause),
+  clear: () => each(jobs.filter(j => j.kind === kind() && j.status === "done"), clear),
+  close: () => { closed = true; render(); },
+  replace: () => {
+    target = chosen();
+    $("#t-replace").textContent = "Replace link for " + nameOf(target[0]);
+    openDialog("replace");
+  },
+  open: () => each(chosen().slice(0, 1), j => api(`/api/jobs/${j.id}/open`, {})),
+  again: () => each(chosen().filter(j => isDl(j) && j.status === "done"), j => api("/api/download", { url: j.url, output: j.output, workers: cfg.workers })),
+  settings: () => {
+    const f = $("#d-settings form").elements;
+    f.output.value = cfg.folder;
+    f.maxActive.value = cfg.maxActive;
+    f.speed.value = +(cfg.speedKiB / 1024).toFixed(3);
+    f.workers.value = cfg.workers;
+    f.retries.value = cfg.retries;
+    f.continue.checked = cfg.continue;
+    f.notify.checked = cfg.notify;
+    openDialog("settings");
+  },
+  remove: () => {
+    target = chosen().filter(stopped);
+    const files = target.filter(j => isDl(j) && j.status === "done"), parts = target.filter(canResume);
+    if (!files.length && !parts.length) return each(target, clear);
+    $("#t-remove").textContent = target.length === 1 ? `Remove ${nameOf(target[0])}?` : `Remove ${target.length} downloads?`;
+    $("#p-remove").textContent = !parts.length ? `${target.length === 1 ? "It" : "They"} will be taken off this list.`
+      : (files.length ? `${parts.length} unfinished: the` : "The") + " data downloaded so far will be deleted, because an incomplete file is of no use.";
+    $("#l-remove").hidden = !files.length;
+    $("#l-remove span").textContent = files.length === 1 ? "Also delete the downloaded file from this computer" : `Also delete the ${files.length} downloaded files from this computer`;
+    $("#d-remove form").reset();
+    openDialog("remove");
+  },
+};
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]");
+  if (b) ACTS[b.dataset.act]();
 });
 
-function bindForm(id, path, build) {
-  const form = document.getElementById(id);
-  form.addEventListener("submit", async e => {
-    e.preventDefault();
-    const err = form.querySelector(".formerr");
-    err.textContent = "";
-    try {
-      await api(path, build(new FormData(form)));
-      form.querySelector("input[name=url], textarea").value = "";
-    } catch (ex) { err.textContent = ex.message; }
-  });
-}
-bindForm("f-download", "/api/download", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers") }));
-bindForm("f-mirror", "/api/mirror", f => ({ url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers"), depth: +f.get("depth") }));
-bindForm("f-bench", "/api/bench", f => ({ urls: f.get("urls").split("\n"), samples: +f.get("samples") }));
+$("#nav").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (VIEWS[b.dataset.view].kind !== kind()) sort = null;
+  view = b.dataset.view;
+  render();
+  $(`#nav [data-view=${view}]`).focus();
+});
+$("#filter").addEventListener("input", render);
+$("#jobs thead").addEventListener("click", e => {
+  const id = e.target.closest("button")?.dataset.sort;
+  if (!id) return;
+  sort = sort?.id !== id ? { id, dir: 1 } : sort.dir > 0 ? { id, dir: -1 } : null;
+  render();
+  $(`[data-sort=${id}]`).focus();
+});
 
-document.querySelectorAll("button.pick").forEach(btn => {
-  btn.addEventListener("click", async () => {
-    const form = document.getElementById(btn.dataset.pickFor);
-    const err = form.querySelector(".formerr");
+function pick(id, e) {
+  const list = visible().map(j => j.id);
+  if (e.shiftKey && list.includes(anchor)) {
+    const [a, b] = [list.indexOf(anchor), list.indexOf(id)].sort((x, y) => x - y);
+    picked = new Set(list.slice(a, b + 1));
+  } else if (e.metaKey || e.ctrlKey) {
+    picked.has(id) ? picked.delete(id) : picked.add(id);
+    anchor = id;
+  } else { picked = new Set([id]); anchor = id; }
+  closed = false;
+  render();
+}
+const tbody = $("#jobs tbody");
+tbody.addEventListener("click", e => { const tr = e.target.closest("tr"); if (tr) { pick(tr.dataset.id, e); tr.focus(); } });
+const toggle = () => { const j = chosen()[0]; if (j && canPause(j)) ACTS.pause(); else if (j && canResume(j)) ACTS.resume(); else if (j && canOpen(j)) ACTS.open(); else if (j?.output) ACTS.folder(); };
+tbody.addEventListener("dblclick", toggle);
+tbody.addEventListener("keydown", e => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  const next = e.key === "ArrowDown" ? tr.nextElementSibling : e.key === "ArrowUp" ? tr.previousElementSibling : null;
+  if (next) { pick(next.dataset.id, { shiftKey: e.shiftKey }); next.focus(); }
+  else if (e.key === " ") pick(tr.dataset.id, e);
+  else if (e.key === "Enter") { if (!picked.has(tr.dataset.id)) pick(tr.dataset.id, {}); toggle(); }
+  else if (e.key === "a" && (e.metaKey || e.ctrlKey)) { picked = new Set(visible().map(j => j.id)); render(); }
+  else if (e.key === "Delete" || e.key === "Backspace") { if (!$(".tools [data-act=remove]").disabled) ACTS.remove(); }
+  else if (!e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+});
+
+const menu = $("#menu");
+function openMenu(x, y) {
+  const sel = chosen(), one = sel.length === 1;
+  const items = [
+    [one && canOpen(sel[0]), "open", "open", "Open"],
+    [one && sel[0].output, "folder", "folder", "Open folder"],
+    [navigator.clipboard && sel[0].kind !== "bench", "copy", "copy", one ? "Copy link" : "Copy links"],
+    [],
+    [sel.some(j => canResume(j) || canStart(j)), "resume", "play", sel.some(canStart) ? "Start now" : "Resume"],
+    [sel.some(canPause), "pause", "pause", kind() === "download" ? "Pause" : "Stop"],
+    [one && canResume(sel[0]), "replace", "link", "Replace link"],
+    [sel.some(j => isDl(j) && j.status === "done"), "again", "again", "Download again"],
+    [sel.some(stopped), "remove", "trash", "Remove"],
+  ].filter(i => !i.length || i[0]);
+  if (!items[0].length) items.shift();
+  if (!items.at(-1)?.length) items.pop();
+  if (!items.length) return;
+  menu.innerHTML = items.map(([, act, ic, label]) => act ? `<button role="menuitem" tabindex="-1" data-act="${act}">${icon(ic)}${label}</button>` : "<hr>").join("");
+  menu.showPopover();
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.querySelector("button").focus();
+}
+tbody.addEventListener("contextmenu", e => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  e.preventDefault();
+  if (conn !== "on" && conn !== "update") return;
+  tr.focus();
+  if (!picked.has(tr.dataset.id)) {
+    const hidden = $("#detail").hidden;
+    pick(tr.dataset.id, {});
+    if (hidden) { closed = true; render(); } // the details pane would slide in under the menu
+  }
+  const box = tr.getBoundingClientRect(), mouse = e.clientX || e.clientY;
+  openMenu(mouse ? e.clientX : box.left + 40, mouse ? e.clientY : box.bottom);
+});
+menu.addEventListener("click", e => { if (e.target.closest("button")) menu.hidePopover(); }, true);
+menu.addEventListener("contextmenu", e => e.preventDefault());
+menu.addEventListener("keydown", e => {
+  const all = [...menu.querySelectorAll("button")], i = all.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  all.at(to % all.length).focus();
+});
+document.addEventListener("paste", e => {
+  if (e.target.closest("input, textarea") || $("dialog[open]") || $(".tools .add").disabled) return;
+  const text = e.clipboardData.getData("text").trim();
+  if (/^https?:\/\//.test(text)) openDialog(kind(), kind() === "mirror" ? text.split(/\s/)[0] : text);
+});
+const dragged = e => !$("dialog[open]") && !$(".tools .add").disabled && [...e.dataTransfer.types].some(t => t === "text/uri-list" || t === "text/plain");
+document.addEventListener("dragover", e => { if (dragged(e)) { e.preventDefault(); $("main").classList.add("drop"); } });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) $("main").classList.remove("drop"); });
+document.addEventListener("drop", e => {
+  $("main").classList.remove("drop");
+  if (!dragged(e)) return;
+  e.preventDefault();
+  const text = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain")).split("\n").filter(l => /^https?:/.test(l.trim())).join("\n");
+  if (text) openDialog(kind(), kind() === "mirror" ? text.split("\n")[0] : text);
+});
+// Shift+Enter starts a new line.
+$("#d-download textarea").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.form.requestSubmit($("#d-download .primary")); }
+});
+
+function bindForm(id, send) {
+  const d = $("#d-" + id), form = d.querySelector("form"), err = form.querySelector(".formerr"), btn = form.querySelector(".btn:not([type])");
+  form.querySelector("[data-cancel]").addEventListener("click", () => d.close());
+  form.querySelector("[data-pick]")?.addEventListener("click", async () => {
     err.textContent = "";
     try {
       const res = await api("/api/pick", {});
-      if (res.path) form.querySelector("input[name=output]").value = res.path;
+      if (res.path) form.elements.output.value = res.path;
     } catch (ex) { err.textContent = ex.message; }
   });
-});
-
-document.querySelector("main").addEventListener("click", async e => {
-  const b = e.target.closest("button[data-act]");
-  if (!b) return;
-  const { act, id } = b.dataset;
-  try {
-    if (act === "pause") await api(`/api/jobs/${id}/pause`, {});
-    if (act === "remove") await api(`/api/jobs/${id}/remove`, {});
-    if (act === "resume") await api("/api/resume", { id });
-    if (act === "replace") openReplace(id, b.dataset.name);
-    if (act === "discard" && confirm("Delete the downloaded parts of this file? This cannot be undone.")) await api(`/api/jobs/${id}/discard`, {});
-  } catch (ex) { alert(ex.message); }
-});
-
-const replaceDialog = document.getElementById("d-replace");
-const replaceForm = document.getElementById("f-replace");
-let replaceId = "";
-function openReplace(id, name) {
-  replaceId = id;
-  replaceForm.reset();
-  replaceForm.querySelector(".formerr").textContent = "";
-  document.getElementById("replace-title").textContent = "Replace link for " + name;
-  replaceDialog.showModal();
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (btn.disabled) return; // already sending
+    const label = btn.textContent, now = target;
+    err.textContent = "";
+    btn.disabled = true;
+    if (id === "replace") btn.textContent = "Checking…";
+    try {
+      const res = await send(new FormData(form, e.submitter));
+      if (now === target) d.close();
+      if (VIEWS[id === "download" ? "all" : id] && res?.id) {
+        view = id === "download" ? "all" : id;
+        $("#filter").value = "";
+        await refresh();
+        picked = new Set([res.id]); anchor = res.id; closed = false;
+        render();
+      }
+    } catch (ex) { if (now === target) err.textContent = explain(ex); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  });
 }
-document.getElementById("replace-cancel").addEventListener("click", () => replaceDialog.close());
-replaceForm.addEventListener("submit", async e => {
-  e.preventDefault();
-  const id = replaceId, err = replaceForm.querySelector(".formerr"), btn = replaceForm.querySelector(".primary");
-  err.textContent = "";
-  btn.disabled = true; btn.textContent = "Checking…";
-  try {
-    await api(`/api/jobs/${id}/replace`, { url: replaceForm.elements.url.value });
-    if (replaceId === id) replaceDialog.close();
-  } catch (ex) {
-    if (replaceId === id) err.textContent = ex.message;
-  } finally { btn.disabled = false; btn.textContent = "Check and resume"; }
+bindForm("download", async f => {
+  const urls = [...new Set(f.get("url").split(/\s+/).filter(Boolean))], failed = [];
+  let output = f.get("output").trim(), last;
+  if (urls.length > 1 && output && !output.endsWith("/")) output += "/"; // several files need a folder
+  for (const url of urls) {
+    try { last = await api("/api/download", { url, output, workers: +f.get("workers"), paused: !!f.get("paused") }); }
+    catch (ex) { if (ex instanceof TypeError) throw ex; failed.push([url, ex.message]); }
+  }
+  if (failed.length) {
+    $("#d-download textarea").value = failed.map(x => x[0]).join("\n"); // keep only what still needs fixing
+    throw new Error(failed.length === 1 ? failed[0][1] : `${failed.length} links were not added: ${failed[0][1]}`);
+  }
+  return last;
+});
+bindForm("mirror", f => api("/api/mirror", { url: f.get("url").trim(), output: f.get("output"), workers: +f.get("workers"), depth: +f.get("depth") }));
+bindForm("bench", f => api("/api/bench", { urls: f.get("url").split("\n"), samples: +f.get("samples") }));
+bindForm("replace", async f => { await api(`/api/jobs/${target[0].id}/replace`, { url: f.get("url") }); });
+bindForm("remove", f => each(target, j => canResume(j) ? api(`/api/jobs/${j.id}/discard`, {}) : api(`/api/jobs/${j.id}/remove`, { deleteFile: !!f.get("file") })));
+bindForm("settings", async f => {
+  await api("/api/settings", {
+    folder: f.get("output"), workers: +f.get("workers"), maxActive: +f.get("maxActive"), speedKiB: Math.round(f.get("speed") * 1024),
+    retries: +f.get("retries"), continue: !!f.get("continue"), notify: !!f.get("notify"),
+  });
+  await refresh();
 });
 
+$("#rest").innerHTML = "<div></div>".repeat(60);
+render();
 poll();
 </script>
 </body>

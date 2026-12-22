@@ -21,9 +21,15 @@ Gofetch downloads files over HTTP with several concurrent workers, splitting the
 - Segments write directly into the final file at their offsets — no rebuild/merge pass and no second copy on disk
 - Live terminal UI with total progress, per-segment progress and speed
 - Browser GUI (`gofetch gui`) for downloads, mirroring and benchmarks, with a folder picker for the save location
+- Runs in the background with a menu bar or tray icon on macOS, Windows and Linux (`gofetch tray`)
 - One home link, <http://127.0.0.1:4633/>, listing every download: running, paused, failed and finished, from the GUI and the command line
+- Download queue with a limit on how many run at once, a shared speed limit, automatic retries, and desktop notifications, all under Settings in the GUI
+- Add many links at once, by pasting or dropping them on the page, and start them now or later
+- Downloads that were running or waiting continue when gofetch starts again, also after a power cut
+- Open a finished file or its folder, download it again, or remove it with or without its file
 - Replace the link of a failed or paused download; the new link is checked against the data you already have before resuming
 - Self-updating: `gofetch update`, or automatically when the GUI starts
+- Progress survives crashes and power cuts: data is flushed to the disk before it is recorded as downloaded, at most about 2 seconds are fetched again
 - Pause with `p` or `Ctrl+C`, resume later from the printed task file
 - Downloads write directly into the file at the location you selected, so in-progress data lives there too — never in the OS temp dir on another volume. Older part-file caches (`.gofetch-<id>` next to the output) are migrated into place on resume. The small `.task` files with progress and history live in your user config directory (`~/.config/gofetch` on Linux, `~/Library/Application Support/gofetch` on macOS, `%AppData%\gofetch` on Windows)
 - Batch downloads from a URL list file
@@ -49,6 +55,8 @@ gofetch mirror https://example.com --depth 2 --workers 8 --output mirror
 gofetch bench https://mirror1.example/file https://mirror2.example/file --samples 3
 gofetch clean                                              # forget all paused, failed and finished downloads
 gofetch gui                                                # open the browser GUI at http://127.0.0.1:4633/
+gofetch tray                                               # same GUI in the background, with a menu bar or tray icon
+gofetch tray --quit                                        # stop it
 gofetch update                                             # install the latest release
 ```
 
@@ -60,11 +68,20 @@ gofetch update                                             # install the latest 
 | `resume <task>` | |
 | `clean` | |
 | `gui` | `--addr` (`127.0.0.1:4633`), `--no-open`, `--no-update` |
+| `tray` | same as `gui`, plus `--quit` and `--foreground` |
 | `update` | |
 
 A URL list has one URL per line; blank lines and lines starting with `#` are skipped.
 
 During `get` or `resume`, press `p` or `Ctrl+C` to pause. The UI prints the exact `gofetch resume ...` command to continue.
+
+### Running in the background
+
+`gofetch tray` starts the GUI, gives the terminal back and puts an icon in the macOS menu bar, the Windows notification area or the Linux system tray. Its menu opens the GUI, pauses or resumes all downloads, turns on starting at login, and quits. Quitting saves unfinished downloads so they can be resumed. When an update has been installed, the menu offers a restart.
+
+GNOME shows tray icons only with the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without a tray, or on a server, gofetch still runs: open its link and stop it with `gofetch tray --quit`. For a service manager use `gofetch tray --foreground --no-open` or `gofetch gui --no-open`.
+
+Building on macOS needs the Xcode command line tools for the menu bar icon.
 
 ### GUI access
 

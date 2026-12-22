@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -125,14 +126,43 @@ func TestDownloadFolderUsesContentDisposition(t *testing.T) {
 	}
 	want := filepath.Join(dir, "real-name.zip")
 	for i := 0; i < 200; i++ {
-		if _, err := os.Stat(want); err == nil {
-			got, _ := os.ReadFile(want)
-			if !bytes.Equal(got, data) {
-				t.Fatalf("downloaded bytes differ, len %d", len(got))
-			}
+		if got, _ := os.ReadFile(want); bytes.Equal(got, data) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("download never produced real-name.zip in folder")
+	t.Fatal("download never produced a complete real-name.zip in folder")
+}
+
+func TestCompletedJobsAreNotShownAsStopped(t *testing.T) {
+	s := &server{ctx: context.Background(), jobs: map[string]*job{}}
+	for _, c := range []struct {
+		kind, want string
+		stop       bool
+		err        error
+	}{
+		{"bench", "done", false, nil},
+		{"mirror", "error", false, errors.New("boom")},
+		{"download", "error", false, errors.New("boom")},
+		{"mirror", "paused", true, nil},
+	} {
+		ctx, cancel := context.WithCancel(s.ctx)
+		j := s.insert(c.kind, "http://x/", "", "")
+		j.cancel = cancel
+		if c.stop {
+			cancel()
+		}
+		s.finish(j, ctx, c.err)
+		if j.Status != c.want {
+			t.Errorf("%s stop=%v err=%v: got %s, want %s", c.kind, c.stop, c.err, j.Status, c.want)
+		}
+	}
+}
+
+func TestServesFavicon(t *testing.T) {
+	w := httptest.NewRecorder()
+	(&server{}).routes().ServeHTTP(w, httptest.NewRequest("GET", "/favicon.svg", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("got %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
 }
