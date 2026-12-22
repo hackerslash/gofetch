@@ -55,7 +55,7 @@ jobs:
           mkdir -p dist
           binary="gofetch${{ matrix.ext }}"
           archive="gofetch-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}.${{ matrix.archive }}"
-          go build -trimpath -ldflags="-s -w" -o "dist/${binary}" ./cmd/gofetch
+          go build -trimpath -ldflags="-s -w -X gofetch/internal/update.Version=${GITHUB_REF_NAME}" -o "dist/${binary}" ./cmd/gofetch
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
             zip "${archive}" "${binary}"
