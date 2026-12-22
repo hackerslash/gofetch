@@ -110,7 +110,7 @@ func (c *Client) tailMatches(ctx context.Context, task *Task, rt RangeTask, raw 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return false, fmt.Errorf("checking the link failed: %s", resp.Status)
+		return false, statusError("checking the link failed", resp)
 	}
 	if resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", from)) {
 		return false, errors.New("the server behind this link cannot resume downloads")

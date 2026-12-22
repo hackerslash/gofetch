@@ -159,7 +159,7 @@ func SaveTask(path string, task *Task) error {
 	if task.CreatedAt.IsZero() {
 		task.CreatedAt = task.UpdatedAt
 	}
-	return writeTask(path, task)
+	return WriteJSON(path, task)
 }
 
 func validatorsChanged(task *Task, probe ProbeInfo) bool {

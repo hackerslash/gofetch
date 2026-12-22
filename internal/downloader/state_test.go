@@ -206,7 +206,7 @@ func legacyTask(t *testing.T, path string) string {
 		}
 	}
 	old := filepath.Join(TempRoot(), filepath.Base(path))
-	if err := writeTask(old, task); err != nil {
+	if err := WriteJSON(old, task); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -271,7 +271,7 @@ func TestMigrateKeepsNewerTask(t *testing.T) {
 	stale, _ := LoadTask(path)
 	stale.UpdatedAt = stale.UpdatedAt.Add(-time.Hour)
 	stale.Ranges[0].BytesWritten = 1
-	if err := writeTask(filepath.Join(TempRoot(), filepath.Base(path)), stale); err != nil {
+	if err := WriteJSON(filepath.Join(TempRoot(), filepath.Base(path)), stale); err != nil {
 		t.Fatal(err)
 	}
 	MigrateLegacyTasks()
@@ -284,7 +284,7 @@ func TestRelativeLegacyOutputResolvesNextToItsCache(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "x.task")
 	task := &Task{Version: taskVersion, URL: "http://x.invalid/f", Output: "f.bin", TempDir: filepath.Join(dir, ".gofetch-abc"), Ranges: []RangeTask{{PartPath: "f.bin"}}}
-	if err := writeTask(path, task); err != nil {
+	if err := WriteJSON(path, task); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadTask(path)

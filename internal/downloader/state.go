@@ -14,6 +14,7 @@ import (
 var (
 	ErrBusy       = errors.New("this file is already being downloaded by another gofetch")
 	ErrUnfinished = errors.New("an unfinished download already saves to this file: resume it, replace its link, or discard it first")
+	ErrChanged    = errors.New("the link now returns a different file, so the partial download was kept as it is: replace the link, or discard this download and start again")
 )
 
 // StateDir holds everything gofetch remembers between runs. Unlike the OS temp
@@ -54,7 +55,7 @@ func MigrateLegacyTasks() {
 		dst := filepath.Join(TaskDir(), filepath.Base(old))
 		if cur, err := LoadTask(dst); err != nil || task.UpdatedAt.After(cur.UpdatedAt) {
 			task.Recover = true
-			if writeTask(dst, task) != nil {
+			if WriteJSON(dst, task) != nil {
 				continue
 			}
 		}
@@ -235,8 +236,9 @@ func estimateWritten(task *Task) {
 	}
 }
 
-func writeTask(path string, task *Task) error {
-	data, err := json.MarshalIndent(task, "", "  ")
+// WriteJSON replaces path atomically, also across a power cut.
+func WriteJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -244,12 +246,23 @@ func writeTask(path string, task *Task) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	// Without the sync, a power cut after the rename can leave an empty file.
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	// Windows refuses the rename while another gofetch is reading the file.
 	for range 10 {
 		if err = os.Rename(tmp, path); err == nil {
+			// Makes the rename permanent. Windows cannot and need not do this.
+			if dir, err := os.Open(filepath.Dir(path)); err == nil {
+				_ = dir.Sync()
+				dir.Close()
+			}
 			return nil
 		}
 		time.Sleep(10 * time.Millisecond)

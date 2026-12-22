@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type Client struct {
 	// KeepUnfinished stops Download from overwriting partial data: it fails with ErrUnfinished
 	// when a task owns the data, and continues from the data when no task knows about it.
 	KeepUnfinished bool
+	Limiter        *Limiter
 }
 
 type ByteRange struct {
@@ -228,7 +230,7 @@ func (c *Client) Probe(ctx context.Context, raw string) (ProbeInfo, error) {
 		}
 	}
 	if resp.StatusCode >= 400 {
-		return info, fmt.Errorf("probe failed: %s", resp.Status)
+		return info, statusError("probe failed", resp)
 	}
 	return info, nil
 }
@@ -258,9 +260,13 @@ func parseContentRangeTotal(v string) int64 {
 	return total
 }
 
-func (c *Client) Download(ctx context.Context, raw, output string, workers int) (*Task, error) {
+func isFolder(output string) bool {
 	cleaned := CleanPathInput(output)
-	folderDest := cleaned == "" || strings.HasSuffix(cleaned, "/") || IsExistingDir(cleaned)
+	return cleaned == "" || strings.HasSuffix(cleaned, "/") || IsExistingDir(cleaned)
+}
+
+func (c *Client) Download(ctx context.Context, raw, output string, workers int) (*Task, error) {
+	folderDest := isFolder(output)
 	output, err := filepath.Abs(ResolveOutput(raw, output))
 	if err != nil {
 		return nil, err
@@ -271,7 +277,7 @@ func (c *Client) Download(ctx context.Context, raw, output string, workers int) 
 	probe, err := c.Probe(ctx, raw)
 	if err != nil {
 		taskPath := TaskPath(raw, output)
-		if _, statErr := os.Stat(taskPath); statErr != nil {
+		if old, loadErr := LoadTask(taskPath); loadErr != nil || len(old.Ranges) == 0 {
 			task := newTask(raw, output, workers, ProbeInfo{})
 			task.Ranges, task.Folder = nil, folderDest
 			saveFailure(ctx, taskPath, task, err)
@@ -338,7 +344,7 @@ func (c *Client) Resume(ctx context.Context, taskPath string) (*Task, error) {
 	}
 	changed := validatorsChanged(task, probe)
 	if changed && task.Progress() > 0 {
-		return fail(errors.New("the link now returns a different file, so the partial download was kept as it is: replace the link, or discard this download and start again"))
+		return fail(ErrChanged)
 	}
 	if len(task.Ranges) == 0 && task.Folder && probe.Filename != "" {
 		if out := filepath.Join(filepath.Dir(task.Output), probe.Filename); out != task.Output {
@@ -477,7 +483,7 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("download failed: %s", resp.Status)
+		return nil, statusError("download failed", resp)
 	}
 	if start > 0 && resp.StatusCode != http.StatusPartialContent {
 		start = 0
@@ -498,18 +504,21 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 		onWrite: func(n int64) {
 			rt.BytesWritten = start + n
 			if time.Since(saved) >= saveInterval {
-				_ = SaveTask(taskPath, task)
+				if syncFile(out) == nil {
+					_ = SaveTask(taskPath, task)
+				}
 				saved = time.Now()
 			}
 			c.emitProgress(taskPath, task, 0, *rt, false, false)
 		},
 	}
-	written, copyErr := io.Copy(writer, resp.Body)
+	written, copyErr := io.Copy(writer, c.limited(ctx, resp.Body))
 	rt.BytesWritten = start + written
 	var truncErr error
 	if copyErr == nil {
 		truncErr = out.Truncate(start + written)
 	}
+	syncErr := syncFile(out)
 	closeErr := out.Close()
 	if copyErr != nil {
 		return nil, copyErr
@@ -517,8 +526,8 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	if truncErr != nil {
 		return nil, truncErr
 	}
-	if closeErr != nil {
-		return nil, closeErr
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return nil, err
 	}
 	rt.Done = true
 	return c.complete(taskPath, task)
@@ -537,8 +546,11 @@ func (c *Client) complete(taskPath string, task *Task) (*Task, error) {
 // minSplit is the smallest half an idle worker will take over from a busy range.
 var minSplit int64 = 4 << 20
 
-// saveInterval bounds how much progress a killed process can lose.
-var saveInterval = time.Second
+// saveInterval bounds how much progress a crash or power cut can lose.
+var saveInterval = 2 * time.Second
+
+// syncFile runs before progress is saved, or a power cut could leave holes in the finished file.
+var syncFile = (*os.File).Sync
 
 var errRangeShrunk = errors.New("range shrunk")
 
@@ -579,8 +591,6 @@ func (s *scheduler) next() int {
 	idx := len(s.task.Ranges)
 	s.task.Ranges = append(s.task.Ranges, RangeTask{Start: mid, End: end, PartPath: s.task.Output})
 	s.claim(idx)
-	s.syncBytesWrittenLocked()
-	_ = SaveTask(s.taskPath, s.task)
 	s.c.emitProgress(s.taskPath, s.task, victim, s.snapshot(victim), false, false)
 	return idx
 }
@@ -637,16 +647,13 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 		rt.BytesWritten = have
 		rt.Done = have == need
 	}
-	if out, err := os.OpenFile(task.Output, os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+	out, err := os.OpenFile(task.Output, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
 		return nil, err
-	} else {
-		if err := out.Truncate(task.TotalSize); err != nil {
-			out.Close()
-			return nil, err
-		}
-		if err := out.Close(); err != nil {
-			return nil, err
-		}
+	}
+	defer out.Close()
+	if err := out.Truncate(task.TotalSize); err != nil {
+		return nil, err
 	}
 	s := &scheduler{c: c, taskPath: taskPath, task: task, active: map[int]bool{}, pos: map[int]int64{}, written: map[int]int64{}}
 	workers := task.Workers
@@ -677,7 +684,6 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 					rt.Done = true
 					rt.BytesWritten = rt.End - rt.Start + 1
 					c.emitProgress(taskPath, task, idx, *rt, true, false)
-					_ = SaveTask(taskPath, task)
 				}
 				s.mu.Unlock()
 			}
@@ -695,8 +701,12 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 			case <-tick.C:
 				s.mu.Lock()
 				s.syncBytesWrittenLocked()
-				_ = SaveTask(taskPath, task)
+				snap := *task
+				snap.Ranges = slices.Clone(task.Ranges)
 				s.mu.Unlock()
+				if syncFile(out) == nil {
+					_ = SaveTask(taskPath, &snap)
+				}
 			}
 		}
 	})
@@ -706,11 +716,15 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 	s.mu.Lock()
 	s.syncBytesWrittenLocked()
 	s.mu.Unlock()
+	syncErr := syncFile(out)
 	if s.err != nil {
 		return nil, s.err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if syncErr != nil {
+		return nil, syncErr
 	}
 	return c.complete(taskPath, task)
 }
@@ -736,14 +750,14 @@ func (c *Client) downloadRange(ctx context.Context, s *scheduler, idx int) error
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("range request failed: %s", resp.Status)
+		return statusError("range request failed", resp)
 	}
 	out, err := os.OpenFile(rt.PartPath, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	w := &rangeWriter{c: c, s: s, idx: idx, f: out, off: from}
-	_, copyErr := io.Copy(w, resp.Body)
+	_, copyErr := io.Copy(w, c.limited(ctx, resp.Body))
 	closeErr := out.Close()
 	if copyErr != nil && copyErr != errRangeShrunk {
 		return copyErr
@@ -855,7 +869,7 @@ func copyPartIntoOutput(partPath, output string, offset, need int64) error {
 			offset += int64(n)
 		}
 		if readErr == io.EOF {
-			return nil
+			return syncFile(out) // the caller deletes the part next
 		}
 		if readErr != nil {
 			return readErr
@@ -877,12 +891,8 @@ func moveFile(src, dst string) error {
 		return err
 	}
 	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
+	if err := errors.Join(copyErr, syncFile(out), out.Close()); err != nil {
+		return err
 	}
 	return os.Remove(src)
 }
