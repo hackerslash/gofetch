@@ -168,12 +168,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ev.TotalSize > 0 {
 			m.totalSize = ev.TotalSize
 		}
-		m.segments[ev.Segment] = segmentState{
-			start:   ev.SegmentStart,
-			end:     ev.SegmentEnd,
-			size:    ev.SegmentSize,
-			written: ev.SegmentWritten,
-			done:    ev.Done,
+		if ev.Gone() {
+			delete(m.segments, ev.Segment)
+		} else {
+			m.segments[ev.Segment] = segmentState{
+				start:   ev.SegmentStart,
+				end:     ev.SegmentEnd,
+				size:    ev.SegmentSize,
+				written: ev.SegmentWritten,
+				done:    ev.Done,
+			}
 		}
 		m.total = m.totalWritten()
 		if ev.Completed {

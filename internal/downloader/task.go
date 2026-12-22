@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,6 +27,7 @@ type Task struct {
 	Ranges       []RangeTask `json:"ranges"`
 	Completed    bool        `json:"completed"`
 	Error        string      `json:"error,omitempty"`
+	Sequential   bool        `json:"sequential,omitempty"`
 	Folder       bool        `json:"folder,omitempty"`  // Output's name is a guess until the server answers
 	Recover      bool        `json:"recover,omitempty"` // BytesWritten is not trustworthy, see estimateWritten
 	CreatedAt    time.Time   `json:"created_at"`
@@ -124,6 +126,9 @@ func LoadTask(path string) (*Task, error) {
 	}
 	if task.Version != taskVersion {
 		return nil, errors.New("unsupported task file version")
+	}
+	if task.TotalSize > 0 {
+		task.Ranges = slices.DeleteFunc(task.Ranges, func(rt RangeTask) bool { return rt.End < rt.Start })
 	}
 	task.Output = ResolveOutput(task.URL, task.Output)
 	// Normalize TempDir and PartPaths to the current machine's temp root.

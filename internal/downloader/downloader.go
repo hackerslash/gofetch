@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -40,7 +41,13 @@ type Client struct {
 	// when a task owns the data, and continues from the data when no task knows about it.
 	KeepUnfinished bool
 	Limiter        *Limiter
+
+	sequential atomic.Bool
 }
+
+// SetSequential makes connections fetch the file from its start, so a video can be played before
+// it is complete. It also works while downloading.
+func (c *Client) SetSequential(on bool) { c.sequential.Store(on) }
 
 type ByteRange struct {
 	Start int64
@@ -48,6 +55,9 @@ type ByteRange struct {
 }
 
 type ProgressFunc func(ProgressEvent)
+
+// Gone reports that a segment was merged into another one.
+func (ev ProgressEvent) Gone() bool { return ev.TotalSize > 0 && ev.SegmentEnd < ev.SegmentStart }
 
 type ProgressEvent struct {
 	TaskPath       string
@@ -279,7 +289,7 @@ func (c *Client) Download(ctx context.Context, raw, output string, workers int) 
 		taskPath := TaskPath(raw, output)
 		if old, loadErr := LoadTask(taskPath); loadErr != nil || len(old.Ranges) == 0 {
 			task := newTask(raw, output, workers, ProbeInfo{})
-			task.Ranges, task.Folder = nil, folderDest
+			task.Ranges, task.Folder, task.Sequential = nil, folderDest, c.sequential.Load()
 			saveFailure(ctx, taskPath, task, err)
 		}
 		return nil, err
@@ -309,6 +319,7 @@ func (c *Client) Download(ctx context.Context, raw, output string, workers int) 
 	}
 	taskPath := TaskPath(raw, output)
 	supersede(raw, output, taskPath)
+	task.Sequential = c.sequential.Load()
 	if err := SaveTask(taskPath, task); err != nil {
 		return nil, err
 	}
@@ -334,7 +345,11 @@ func (c *Client) Resume(ctx context.Context, taskPath string) (*Task, error) {
 		}
 		task.Completed = false
 	}
+	if task.Sequential {
+		c.SetSequential(true)
+	}
 	fail := func(err error) (*Task, error) {
+		task.Sequential = c.sequential.Load()
 		saveFailure(ctx, taskPath, task, err)
 		return nil, err
 	}
@@ -371,7 +386,7 @@ func (c *Client) Resume(ctx context.Context, taskPath string) (*Task, error) {
 			return fail(err)
 		}
 	}
-	task.Error = ""
+	task.Error, task.Sequential = "", c.sequential.Load()
 	if err := SaveTask(taskPath, task); err != nil {
 		return nil, err
 	}
@@ -433,6 +448,7 @@ func (c *Client) runTask(ctx context.Context, taskPath string, task *Task) (*Tas
 		run = c.runSegmented
 	}
 	done, err := run(ctx, taskPath, task)
+	task.Sequential = c.sequential.Load()
 	if err != nil && !task.Completed {
 		saveFailure(ctx, taskPath, task, err)
 	}
@@ -546,6 +562,9 @@ func (c *Client) complete(taskPath string, task *Task) (*Task, error) {
 // minSplit is the smallest half an idle worker will take over from a busy range.
 var minSplit int64 = 4 << 20
 
+// seqChunk is what a connection fetches at a time in sequential mode.
+var seqChunk int64 = 4 << 20
+
 // saveInterval bounds how much progress a crash or power cut can lose.
 var saveInterval = 2 * time.Second
 
@@ -562,6 +581,7 @@ type scheduler struct {
 	active   map[int]bool
 	pos      map[int]int64 // reserved, may run ahead of the disk
 	written  map[int]int64 // on disk, the only offset safe to save
+	free     []int         // ranges emptied by merging, for reuse
 	err      error
 }
 
@@ -569,6 +589,12 @@ type scheduler struct {
 func (s *scheduler) next() int {
 	if s.err != nil {
 		return -1
+	}
+	if s.c.sequential.Load() {
+		if i := s.nextInOrder(); i >= 0 {
+			s.claim(i)
+			return i
+		}
 	}
 	for i, rt := range s.task.Ranges {
 		if !rt.Done && !s.active[i] {
@@ -585,14 +611,92 @@ func (s *scheduler) next() int {
 	if victim < 0 || best < 2*minSplit {
 		return -1
 	}
-	mid := s.pos[victim] + best/2
-	end := s.task.Ranges[victim].End
-	s.task.Ranges[victim].End = mid - 1
-	idx := len(s.task.Ranges)
-	s.task.Ranges = append(s.task.Ranges, RangeTask{Start: mid, End: end, PartPath: s.task.Output})
+	idx := s.split(victim, s.pos[victim]+best/2)
 	s.claim(idx)
 	s.c.emitProgress(s.taskPath, s.task, victim, s.snapshot(victim), false, false)
 	return idx
+}
+
+// nextInOrder finds the first missing chunk. The last chunk of the file goes second, because many
+// videos keep their index there.
+func (s *scheduler) nextInOrder() int {
+	first, last := -1, -1
+	for i, rt := range s.task.Ranges {
+		if rt.Done || s.active[i] {
+			continue
+		}
+		if first < 0 || rt.Start < s.task.Ranges[first].Start {
+			first = i
+		}
+		if rt.End == s.task.TotalSize-1 {
+			last = i
+		}
+	}
+	if last >= 0 && len(s.active) > 0 {
+		rt := s.task.Ranges[last]
+		if at := rt.End + 1 - seqChunk; at > rt.Start+rt.BytesWritten {
+			front := last
+			last = s.split(front, at)
+			s.c.emitProgress(s.taskPath, s.task, front, s.task.Ranges[front], false, false)
+		}
+		return last
+	}
+	if first >= 0 {
+		rt := s.task.Ranges[first]
+		if at := rt.Start + rt.BytesWritten + seqChunk; at <= rt.End {
+			s.split(first, at)
+		}
+	}
+	return first
+}
+
+// split ends range i before at and returns the index of the rest.
+func (s *scheduler) split(i int, at int64) int {
+	rest := RangeTask{Start: at, End: s.task.Ranges[i].End, PartPath: s.task.Output}
+	s.task.Ranges[i].End = at - 1
+	if n := len(s.free); n > 0 {
+		idx := s.free[n-1]
+		s.free = s.free[:n-1]
+		s.task.Ranges[idx] = rest
+		return idx
+	}
+	s.task.Ranges = append(s.task.Ranges, rest)
+	return len(s.task.Ranges) - 1
+}
+
+// finish marks range i as done. Sequential mode merges it with finished neighbours, or a large
+// file would end up with thousands of ranges.
+func (s *scheduler) finish(i int) {
+	rt := &s.task.Ranges[i]
+	rt.Done = true
+	if s.c.sequential.Load() {
+		for j, o := range s.task.Ranges {
+			if j == i || !o.Done || o.End < o.Start {
+				continue
+			}
+			if o.End+1 == rt.Start {
+				rt.Start = o.Start
+				s.release(j)
+			} else if rt.End+1 == o.Start {
+				rt.End = o.End
+				s.release(j)
+			}
+		}
+	}
+	if rt.End < rt.Start {
+		s.release(i)
+		return
+	}
+	rt.BytesWritten = rt.End - rt.Start + 1
+	s.c.emitProgress(s.taskPath, s.task, i, *rt, true, false)
+}
+
+func (s *scheduler) release(i int) {
+	s.task.Ranges[i] = RangeTask{End: -1, Done: true, PartPath: s.task.Output}
+	delete(s.pos, i)
+	delete(s.written, i)
+	s.free = append(s.free, i)
+	s.c.emitProgress(s.taskPath, s.task, i, s.task.Ranges[i], true, false)
 }
 
 func (s *scheduler) claim(i int) {
@@ -624,6 +728,10 @@ func (s *scheduler) reserve(i int, n int64) (int64, RangeTask) {
 		n = left
 	}
 	s.pos[i] += n
+	// Sequential mode was turned on during a long range: free this connection for the front.
+	if s.c.sequential.Load() && s.task.Ranges[i].End-s.pos[i] >= seqChunk {
+		s.split(i, s.pos[i])
+	}
 	return n, s.snapshot(i)
 }
 
@@ -680,10 +788,7 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 						s.err = err
 					}
 				} else {
-					rt := &task.Ranges[idx]
-					rt.Done = true
-					rt.BytesWritten = rt.End - rt.Start + 1
-					c.emitProgress(taskPath, task, idx, *rt, true, false)
+					s.finish(idx)
 				}
 				s.mu.Unlock()
 			}
@@ -702,7 +807,7 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 				s.mu.Lock()
 				s.syncBytesWrittenLocked()
 				snap := *task
-				snap.Ranges = slices.Clone(task.Ranges)
+				snap.Ranges, snap.Sequential = slices.Clone(task.Ranges), c.sequential.Load()
 				s.mu.Unlock()
 				if syncFile(out) == nil {
 					_ = SaveTask(taskPath, &snap)

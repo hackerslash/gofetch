@@ -64,16 +64,18 @@ func runGet(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	workers := fs.Int("workers", 4, "number of workers")
 	output := fs.String("output", "", "output file for one URL or output directory for URL lists")
+	sequential := fs.Bool("sequential", false, "download from start to end, to play a video before it is complete")
 	if err := fs.Parse(interspersed(args)); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: gofetch get <url|urls.txt> [--workers N] [--output PATH]")
+		fmt.Fprintln(stderr, "usage: gofetch get <url|urls.txt> [--workers N] [--output PATH] [--sequential]")
 		return 2
 	}
 	target := downloader.CleanPathInput(fs.Arg(0))
 	*output = downloader.CleanPathInput(*output)
 	client := downloader.New()
+	client.SetSequential(*sequential)
 	urls, fromFile, err := resolveTargets(target)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

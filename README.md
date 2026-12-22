@@ -26,6 +26,8 @@ Gofetch downloads files over HTTP with several concurrent workers, splitting the
 - Download queue with a limit on how many run at once, a shared speed limit, automatic retries, and desktop notifications, all under Settings in the GUI
 - Add many links at once, by pasting or dropping them on the page, and start them now or later
 - Downloads that were running or waiting continue when gofetch starts again, also after a power cut
+- Download in order (`--sequential`, or per download in the GUI, also while it runs): all connections work from the start of the file, so a video can be played before it is complete
+- Add download fills in a link from the clipboard
 - Open a finished file or its folder, download it again, or remove it with or without its file
 - Replace the link of a failed or paused download; the new link is checked against the data you already have before resuming
 - Self-updating: `gofetch update`, or automatically when the GUI starts
@@ -62,7 +64,7 @@ gofetch update                                             # install the latest 
 
 | Command | Flags |
 |---|---|
-| `get <url\|file>` | `--workers` (4), `--output` (file path for one URL, directory for a list) |
+| `get <url\|file>` | `--workers` (4), `--output` (file path for one URL, directory for a list), `--sequential` |
 | `mirror <url>` | `--workers` (4), `--depth` (2), `--output` (`mirror`) |
 | `bench <url>...` | `--samples` (1) |
 | `resume <task>` | |

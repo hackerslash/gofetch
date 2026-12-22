@@ -116,6 +116,24 @@ func (t *Task) Stored(rt RangeTask) (offset, n int64) {
 	return rt.Start, max(0, min(rt.BytesWritten, st.Size()-rt.Start))
 }
 
+// SetSequential changes a download that is not running.
+func SetSequential(taskPath string, on bool) error {
+	task, err := LoadTask(taskPath)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockOutput(task.Output)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if task, err = LoadTask(taskPath); err != nil {
+		return err
+	}
+	task.Sequential = on
+	return SaveTask(taskPath, task)
+}
+
 // Progress is the number of downloaded bytes already on disk.
 func (t *Task) Progress() int64 {
 	var done int64

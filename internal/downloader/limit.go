@@ -101,13 +101,13 @@ func Temporary(err error) bool {
 }
 
 // Enqueue records a download that has not started yet.
-func Enqueue(raw, output string, workers int) (taskPath string, err error) {
+func Enqueue(raw, output string, workers int, sequential bool) (taskPath string, err error) {
 	folder := isFolder(output)
 	if output, err = filepath.Abs(ResolveOutput(raw, output)); err != nil {
 		return "", err
 	}
 	task := newTask(raw, output, workers, ProbeInfo{})
-	task.Ranges, task.Folder = nil, folder
+	task.Ranges, task.Folder, task.Sequential = nil, folder, sequential
 	taskPath = TaskPath(raw, output)
 	return taskPath, SaveTask(taskPath, task)
 }

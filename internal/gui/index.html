@@ -218,6 +218,8 @@
   <symbol id="again" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9M20 4v5h-5"/></symbol>
   <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3.5 3 3-2.5 5 4"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2.5 3h8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="order" viewBox="0 0 24 24"><path d="M4 12h12M12 7l5 5-5 5M20.5 5v14"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></symbol>
   <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
@@ -285,6 +287,7 @@
     <button type="button" class="btn" data-pick aria-label="Select folder">Select</button>
     <label>Connections<input name="workers" type="number" min="1" max="64" value="8"></label>
   </div>
+  <label class="check"><input type="checkbox" name="sequential">Download in order, to play a video before it is complete</label>
   <div class="formerr" role="alert"></div>
   <div class="row end"><button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn" name="paused" value="1">Add paused</button><button class="btn primary">Download</button></div>
 </form></dialog>
@@ -382,20 +385,16 @@ function when(t) {
 // Skipping unchanged HTML keeps focus and text selection across polls.
 function put(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
 
-const speeds = {}; // id -> {parts, at, bps}
+const speeds = {}; // id -> {done, at, bps}
 function trackSpeed(j) {
   const now = performance.now(), prev = speeds[j.id];
   if (j.status !== "running") { delete speeds[j.id]; return; }
-  const parts = new Map((j.segments || []).map(s => [s.start, s.written]));
-  if (!prev) { speeds[j.id] = { parts, at: now, bps: 0 }; return; }
+  if (!prev) { speeds[j.id] = { done: j.done, at: now, bps: 0 }; return; }
   const dt = (now - prev.at) / 1000;
   if (dt < 0.5) return;
-  // A new part can bring bytes from an earlier run, which are not speed.
-  let got = 0;
-  for (const [start, written] of parts) if (prev.parts.has(start)) got += Math.max(0, written - prev.parts.get(start));
-  const inst = got / dt;
+  const inst = Math.max(0, j.done - prev.done) / dt;
   prev.bps = prev.bps ? prev.bps * 0.7 + inst * 0.3 : inst;
-  prev.parts = parts; prev.at = now;
+  prev.done = j.done; prev.at = now;
 }
 const bps = j => speeds[j.id]?.bps || 0;
 const left = j => j.status === "running" && j.total > 0 && bps(j) > 0 ? (j.total - j.done) / bps(j) : Infinity;
@@ -431,6 +430,15 @@ const statusOf = j => j.status === "queued" ? (j.retry ? "Retrying" : "Waiting")
 const pill = j => `<span class="pill ${j.retry && j.status === "queued" ? "paused" : esc(j.status)}">${esc(statusOf(j))}</span>`;
 
 const FILL = { running: "var(--accent)", queued: "var(--done-fill)", done: "var(--done-fill)", paused: "var(--warn-fill)", error: "var(--bad-fill)" };
+// Bytes available from the start of the file without a gap.
+function ready(j) {
+  let end = 0;
+  for (const s of j.segments || []) {
+    if (s.start > end) break;
+    end = Math.max(end, s.start + s.written);
+  }
+  return end;
+}
 // Paints each part where it sits in the file.
 function fill(j) {
   const c = FILL[j.status];
@@ -475,7 +483,9 @@ const chosen = () => jobs.filter(j => picked.has(j.id));
 const canPause = j => (j.status === "running" && !j.external) || j.status === "queued";
 const canStart = j => j.status === "queued";
 const stopped = j => j.status !== "running" && j.status !== "queued";
-const canOpen = j => isDl(j) && j.status === "done" && !["program", "other"].includes(typeOf(j));
+const canPlay = j => isDl(j) && j.status !== "done" && j.sequential && ["video", "music"].includes(typeOf(j)) && ready(j) > 0;
+const canOpen = j => canPlay(j) || isDl(j) && j.status === "done" && !["program", "other"].includes(typeOf(j));
+const canOrder = j => isDl(j) && j.taskPath && j.status !== "done" && !j.external;
 const canResume = j => isDl(j) && j.taskPath && (j.status === "paused" || j.status === "error");
 
 function visible() {
@@ -560,6 +570,7 @@ function renderDetail(j) {
   if (j.error) info.push([j.status === "queued" ? "Last error" : "Error", j.error, "bad"]);
   if (j.kind !== "bench") info.push(["Link", j.url], ["Saved to", j.output]);
   if (isDl(j)) info.push(["Received", `${bytes(j.done)} of ${j.total > 0 ? bytes(j.total) : "unknown size"}`]);
+  if (isDl(j) && j.sequential && j.status !== "done") info.push(["In order", `${bytes(ready(j))} ready from the start`]);
   if (j.external) info.push(["Note", "Running in another gofetch. Pause it there."]);
   if (j.skipped) info.push(["Skipped", `${j.skipped} off-site links`]);
   put($("#dinfo"), info.length ? `<dl class="num">${info.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c || ""}">${esc(v)}</dd>`).join("")}</dl>` : "");
@@ -635,9 +646,19 @@ function openDialog(id, url) {
   if (id === "download") {
     f.elements.workers.value = cfg.workers;
     f.elements.output.placeholder = cfg.folder || "~/Downloads";
+    f.elements.sequential.checked = false;
+    clipboardOk = true;
+    if (!url) fromClipboard();
   }
   d.showModal();
 }
+let clipboardOk = true; // a refused prompt must not come back on every focus
+async function fromClipboard() {
+  const field = $("#d-download textarea"), text = await navigator.clipboard?.readText().catch(() => { clipboardOk = false; }) || "";
+  const urls = text.split(/\s+/).filter(u => /^https?:\/\/./.test(u) && !jobs.some(j => j.url === u));
+  if (urls.length && !field.value) { field.value = urls.join("\n"); field.select(); }
+}
+addEventListener("focus", () => { if (clipboardOk && $("#d-download").open && !$("#d-download textarea").value) fromClipboard(); });
 const ACTS = {
   folder: () => each(chosen().slice(0, 1), j => api(`/api/jobs/${j.id}/reveal`, {})),
   copy: () => navigator.clipboard.writeText(chosen().map(j => j.url).join("\n")).catch(() => toast("The browser did not allow copying.")),
@@ -661,6 +682,10 @@ const ACTS = {
   },
   open: () => each(chosen().slice(0, 1), j => api(`/api/jobs/${j.id}/open`, {})),
   again: () => each(chosen().filter(j => isDl(j) && j.status === "done"), j => api("/api/download", { url: j.url, output: j.output, workers: cfg.workers })),
+  order: () => {
+    const list = chosen().filter(canOrder), on = !list.every(j => j.sequential);
+    return each(list, j => api(`/api/jobs/${j.id}/sequential`, { on }));
+  },
   settings: () => {
     const f = $("#d-settings form").elements;
     f.output.value = cfg.folder;
@@ -740,12 +765,13 @@ const menu = $("#menu");
 function openMenu(x, y) {
   const sel = chosen(), one = sel.length === 1;
   const items = [
-    [one && canOpen(sel[0]), "open", "open", "Open"],
+    [one && canOpen(sel[0]), "open", "open", canPlay(sel[0]) ? "Play" : "Open"],
     [one && sel[0].output, "folder", "folder", "Open folder"],
     [navigator.clipboard && sel[0].kind !== "bench", "copy", "copy", one ? "Copy link" : "Copy links"],
     [],
     [sel.some(j => canResume(j) || canStart(j)), "resume", "play", sel.some(canStart) ? "Start now" : "Resume"],
     [sel.some(canPause), "pause", "pause", kind() === "download" ? "Pause" : "Stop"],
+    [sel.some(canOrder), "order", sel.filter(canOrder).every(j => j.sequential) ? "check" : "order", "Download in order"],
     [one && canResume(sel[0]), "replace", "link", "Replace link"],
     [sel.some(j => isDl(j) && j.status === "done"), "again", "again", "Download again"],
     [sel.some(stopped), "remove", "trash", "Remove"],
@@ -753,7 +779,7 @@ function openMenu(x, y) {
   if (!items[0].length) items.shift();
   if (!items.at(-1)?.length) items.pop();
   if (!items.length) return;
-  menu.innerHTML = items.map(([, act, ic, label]) => act ? `<button role="menuitem" tabindex="-1" data-act="${act}">${icon(ic)}${label}</button>` : "<hr>").join("");
+  menu.innerHTML = items.map(([, act, ic, label]) => act ? `<button ${act === "order" ? `role="menuitemcheckbox" aria-checked="${ic === "check"}"` : 'role="menuitem"'} tabindex="-1" data-act="${act}">${icon(ic)}${label}</button>` : "<hr>").join("");
   menu.showPopover();
   menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
@@ -838,7 +864,7 @@ bindForm("download", async f => {
   let output = f.get("output").trim(), last;
   if (urls.length > 1 && output && !output.endsWith("/")) output += "/"; // several files need a folder
   for (const url of urls) {
-    try { last = await api("/api/download", { url, output, workers: +f.get("workers"), paused: !!f.get("paused") }); }
+    try { last = await api("/api/download", { url, output, workers: +f.get("workers"), paused: !!f.get("paused"), sequential: !!f.get("sequential") }); }
     catch (ex) { if (ex instanceof TypeError) throw ex; failed.push([url, ex.message]); }
   }
   if (failed.length) {

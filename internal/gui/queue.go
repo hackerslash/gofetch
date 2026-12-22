@@ -214,14 +214,19 @@ func (s *server) tell(j *job, outcome string) {
 var notify = nativeNotify
 
 // openable leaves out programs, because other accounts on this machine can reach the API.
-var openable = map[string]bool{}
+var (
+	playable = extensions(`mp4 mkv avi mov webm m4v wmv flv ts mpg mpeg m2ts
+		mp3 flac wav aac m4a ogg opus wma aiff`)
+	openable = extensions(`jpg jpeg png gif webp heic avif bmp tiff zip rar 7z gz tgz bz2 xz zst tar
+		pdf doc docx xls xlsx ppt pptx txt md csv epub odt rtf`)
+)
 
-func init() {
-	for _, ext := range strings.Fields(`mp4 mkv avi mov webm m4v wmv flv ts mpg mpeg m2ts
-		mp3 flac wav aac m4a ogg opus wma aiff jpg jpeg png gif webp heic avif bmp tiff
-		zip rar 7z gz tgz bz2 xz zst tar pdf doc docx xls xlsx ppt pptx txt md csv epub odt rtf`) {
-		openable["."+ext] = true
+func extensions(list string) map[string]bool {
+	set := map[string]bool{}
+	for _, ext := range strings.Fields(list) {
+		set["."+ext] = true
 	}
+	return set
 }
 
 func (s *server) handleOpen(w http.ResponseWriter, r *http.Request) {
@@ -230,9 +235,12 @@ func (s *server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	var path string
-	if j := s.jobs[r.PathValue("id")]; j != nil && j.Kind == "download" && j.Status == "done" {
-		path = j.Output
+	var path, ext string
+	if j := s.jobs[r.PathValue("id")]; j != nil && j.Kind == "download" {
+		ext = strings.ToLower(filepath.Ext(j.Output))
+		if j.Status == "done" || (j.Sequential && playable[ext] && j.progress() > 0) {
+			path = j.Output
+		}
 	}
 	s.mu.Unlock()
 	switch st, err := os.Stat(path); {
@@ -240,7 +248,7 @@ func (s *server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "that download is not finished", http.StatusConflict)
 	case err != nil:
 		http.Error(w, "the file was moved or deleted", http.StatusNotFound)
-	case !st.Mode().IsRegular() || !openable[strings.ToLower(filepath.Ext(path))]:
+	case !st.Mode().IsRegular() || !(openable[ext] || playable[ext]):
 		http.Error(w, "open this type of file from its folder", http.StatusForbidden)
 	default:
 		if err := openFile(path); err != nil {

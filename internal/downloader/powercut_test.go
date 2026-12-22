@@ -14,7 +14,7 @@ import (
 
 // Throws away everything written after the last sync, as a power cut would, and resumes.
 func TestPowerCutKeepsSavedProgress(t *testing.T) {
-	for name, workers := range map[string]int{"segmented": 4, "single stream": 1} {
+	for name, workers := range map[string]int{"segmented": 4, "sequential": 4, "single stream": 1} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -52,7 +52,11 @@ func TestPowerCutKeepsSavedProgress(t *testing.T) {
 				durable, _ = os.ReadFile(f.Name())
 				return nil
 			}
-			if _, err := New().Download(ctx, slow.URL, out, workers); err == nil {
+			defer func(old int64) { seqChunk = old }(seqChunk)
+			seqChunk = 256 << 10
+			c := New()
+			c.SetSequential(name == "sequential")
+			if _, err := c.Download(ctx, slow.URL, out, workers); err == nil {
 				t.Fatal("the download finished before the power cut")
 			}
 			syncFile = oldSync

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gofetch/internal/downloader"
 )
 
 type rig struct {
@@ -223,5 +225,38 @@ func TestSettingsAreCheckedAndKept(t *testing.T) {
 	_ = os.WriteFile(settingsPath(), []byte("{broken"), 0o600)
 	if s.loadSettings(); s.cfg != defaultSettings {
 		t.Fatalf("broken file gave %+v", s.cfg)
+	}
+}
+
+func TestDownloadInOrderCanBeChangedAndPlayed(t *testing.T) {
+	var opened string
+	openFile = func(p string) error { opened = p; return nil }
+	defer func() { openFile = openURL }()
+	r := newRig(t, settings{MaxActive: 1})
+	running := r.add("a.mp4", `,"sequential":true`)
+	r.wait(running, "running")
+	queued, paused := r.add("b.mp4", ""), r.add("c.mp4", `,"paused":true`)
+	for _, j := range []*job{queued, paused} {
+		if code, msg := r.post("/api/jobs/"+j.ID+"/sequential", `{"on":true}`); code != 200 {
+			t.Fatal(msg)
+		}
+		if task, err := downloader.LoadTask(j.TaskPath); err != nil || !task.Sequential {
+			t.Fatalf("not saved: %v", err)
+		}
+	}
+	if code, _ := r.post("/api/jobs/"+running.ID+"/open", "{}"); code != http.StatusConflict || opened != "" {
+		t.Fatalf("opened a video without data: %d", code)
+	}
+	r.s.mu.Lock()
+	running.segs = map[int]segment{0: {End: 999, Written: 10}}
+	r.s.mu.Unlock()
+	if code, msg := r.post("/api/jobs/"+running.ID+"/open", "{}"); code != 200 || opened != running.Output {
+		t.Fatalf("could not play: %d %s", code, msg)
+	}
+	close(r.hold)
+	r.wait(running, "done")
+	r.wait(queued, "done")
+	if code, _ := r.post("/api/jobs/"+queued.ID+"/sequential", `{"on":false}`); code != http.StatusNotFound {
+		t.Fatalf("changed a finished download: %d", code)
 	}
 }

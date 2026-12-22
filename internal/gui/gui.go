@@ -61,8 +61,11 @@ type job struct {
 	External bool           `json:"external,omitempty"` // running in another gofetch process
 	Retry    int            `json:"retry,omitempty"`    // failed tries in a row
 
+	Sequential bool `json:"sequential,omitempty"`
+
 	segs   map[int]segment
 	cancel context.CancelFunc
+	client *downloader.Client // of the current try
 
 	start     downloadFunc
 	queuedAt  time.Time
@@ -327,6 +330,7 @@ func (s *server) routes() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/replace", s.handleReplace)
 	api.HandleFunc("POST /api/jobs/{id}/reveal", s.handleReveal)
 	api.HandleFunc("POST /api/jobs/{id}/open", s.handleOpen)
+	api.HandleFunc("POST /api/jobs/{id}/sequential", s.handleSequential)
 	api.HandleFunc("POST /api/settings", s.handleSettings)
 	api.HandleFunc("POST /api/pick", s.handlePick)
 	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
@@ -433,6 +437,7 @@ func (s *server) syncTasks() {
 
 func (j *job) load(t *downloader.Task) {
 	j.URL, j.Output, j.Total, j.Error, j.External = t.URL, t.Output, t.TotalSize, "", false
+	j.Sequential = t.Sequential
 	j.segs = map[int]segment{}
 	for i, rt := range t.Ranges {
 		sg := segment{Start: rt.Start, End: rt.End, Written: rt.BytesWritten, Done: rt.Done}
@@ -467,6 +472,8 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		Output  string `json:"output"`
 		Workers int    `json:"workers"`
 		Paused  bool   `json:"paused"`
+
+		Sequential bool `json:"sequential"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -504,11 +511,12 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		s.drop(id)
 	}
-	if _, err := downloader.Enqueue(req.URL, dest, workers); err != nil {
+	if _, err := downloader.Enqueue(req.URL, dest, workers, req.Sequential); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	j := s.insert("download", req.URL, out, taskPath)
+	j.Sequential = req.Sequential
 	if req.Paused {
 		j.Status = "paused"
 	} else {
@@ -604,10 +612,11 @@ func (s *server) begin(j *job) {
 	j.before = j.progress()
 	ctx, cancel := context.WithCancel(s.ctx)
 	j.Status, j.Error, j.External, j.cancel, j.Started = "running", "", false, cancel, time.Now()
-	j.segs = map[int]segment{}
 	c := downloader.New()
 	c.Limiter = &s.limit
-	fn := j.start
+	c.SetSequential(j.Sequential)
+	j.client = c
+	fn, first := j.start, true
 	c.Progress = func(ev downloader.ProgressEvent) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -623,6 +632,13 @@ func (s *server) begin(j *job) {
 			}
 			j.TaskPath = ev.TaskPath
 			s.saveQueue()
+		}
+		if first {
+			j.segs, first = map[int]segment{}, false
+		}
+		if ev.Gone() {
+			delete(j.segs, ev.Segment)
+			return
 		}
 		j.segs[ev.Segment] = segment{Start: ev.SegmentStart, End: ev.SegmentEnd, Written: ev.SegmentWritten, Done: ev.Done}
 	}
@@ -727,6 +743,31 @@ func (s *server) handlePause(w http.ResponseWriter, r *http.Request) {
 		s.pause(j)
 	}
 	writeJSON(w, map[string]bool{"ok": j != nil})
+}
+
+func (s *server) handleSequential(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		On bool `json:"on"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncTasks()
+	j := s.jobs[r.PathValue("id")]
+	if j == nil || j.TaskPath == "" || j.Status == "done" {
+		http.Error(w, "no unfinished download with that id", http.StatusNotFound)
+		return
+	}
+	if j.cancel != nil {
+		j.client.SetSequential(req.On)
+	} else if err := downloader.SetSequential(j.TaskPath, req.On); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	j.Sequential = req.On
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 // handleRemove clears an entry, and deletes the finished file only when asked.
