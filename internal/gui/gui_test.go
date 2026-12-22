@@ -16,6 +16,7 @@ import (
 )
 
 func TestAPIRequiresTokenAndDownloads(t *testing.T) {
+	isolate(t.Setenv, t.TempDir())
 	data := bytes.Repeat([]byte("gofetch-gui "), 4096)
 	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "f.bin", time.Time{}, bytes.NewReader(data))

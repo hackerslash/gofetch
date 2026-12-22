@@ -21,8 +21,11 @@ Gofetch downloads files over HTTP with several concurrent workers, splitting the
 - Segments write directly into the final file at their offsets — no rebuild/merge pass and no second copy on disk
 - Live terminal UI with total progress, per-segment progress and speed
 - Browser GUI (`gofetch gui`) for downloads, mirroring and benchmarks, with a folder picker for the save location
+- One home link, <http://127.0.0.1:4633/>, listing every download: running, paused, failed and finished, from the GUI and the command line
+- Replace the link of a failed or paused download; the new link is checked against the data you already have before resuming
+- Self-updating: `gofetch update`, or automatically when the GUI starts
 - Pause with `p` or `Ctrl+C`, resume later from the printed task file
-- Downloads write directly into the file at the location you selected, so in-progress data lives there too — never in the OS temp dir on another volume. Older part-file caches (`.gofetch-<id>` next to the output) are migrated into place on resume. The small `.task` resume file lives in the OS temp dir
+- Downloads write directly into the file at the location you selected, so in-progress data lives there too — never in the OS temp dir on another volume. Older part-file caches (`.gofetch-<id>` next to the output) are migrated into place on resume. The small `.task` files with progress and history live in your user config directory (`~/.config/gofetch` on Linux, `~/Library/Application Support/gofetch` on macOS, `%AppData%\gofetch` on Windows)
 - Batch downloads from a URL list file
 - Same-host static mirroring (HTML, CSS, JS, images, fonts, linked assets)
 - Mirror benchmarking ranked by latency and throughput
@@ -44,8 +47,9 @@ gofetch get urls.txt --workers 10 --output downloads      # URL list into a dire
 gofetch resume <path/to/id.task>                           # continue a paused download
 gofetch mirror https://example.com --depth 2 --workers 8 --output mirror
 gofetch bench https://mirror1.example/file https://mirror2.example/file --samples 3
-gofetch clean                                              # delete all paused download state
-gofetch gui                                                # open the browser GUI on 127.0.0.1
+gofetch clean                                              # forget all paused, failed and finished downloads
+gofetch gui                                                # open the browser GUI at http://127.0.0.1:4633/
+gofetch update                                             # install the latest release
 ```
 
 | Command | Flags |
@@ -55,10 +59,20 @@ gofetch gui                                                # open the browser GU
 | `bench <url>...` | `--samples` (1) |
 | `resume <task>` | |
 | `clean` | |
+| `gui` | `--addr` (`127.0.0.1:4633`), `--no-open`, `--no-update` |
+| `update` | |
 
 A URL list has one URL per line; blank lines and lines starting with `#` are skipped.
 
 During `get` or `resume`, press `p` or `Ctrl+C` to pause. The UI prints the exact `gofetch resume ...` command to continue.
+
+### GUI access
+
+The GUI only listens on your own machine, and it rejects requests from other websites. Other user accounts on the same machine can reach it. With a network address such as `--addr 0.0.0.0:4633` it asks for a token instead: open the printed link once per browser, after that the plain address works.
+
+### Upgrading from v0.3.1 or earlier
+
+These versions have no `update` command, so install the new release by hand once. Stop any running gofetch first. Unfinished downloads are picked up from the old location (`gofetch` in the OS temp dir) the next time gofetch runs. If that record is already gone, start the download again in the GUI with the same link and save location: gofetch compares the partial file with the server and only fetches what is missing.
 
 ## Development
 

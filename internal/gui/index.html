@@ -39,7 +39,6 @@
   button.pick { background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 8px 14px; font: 13px inherit; cursor: pointer; }
   button.pick:hover { border-color: var(--muted); }
   .formerr { color: var(--bad); font-size: 12px; min-height: 1em; }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 28px 0 10px; font-weight: 600; }
   .empty { color: var(--muted); padding: 20px 0; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 12px; }
   .top { display: flex; gap: 12px; align-items: baseline; }
@@ -72,6 +71,13 @@
   td.num, th.num { text-align: right; }
   tr.best td { color: var(--ok); font-weight: 600; }
   .hidden { display: none; }
+  dialog { width: min(620px, calc(100vw - 32px)); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog form { border: 0; padding: 0; margin: 0; background: none; }
+  dialog h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+  dialog p { margin: 0; color: var(--muted); font-size: 13px; }
+  dialog .row { justify-content: flex-end; }
+  dialog button:disabled { opacity: .6; cursor: default; }
 </style>
 </head>
 <body>
@@ -99,7 +105,6 @@
       <div class="formerr"></div>
     </form>
     <div id="l-download"></div>
-    <div id="pending-wrap" class="hidden"><h2>Unfinished from earlier runs</h2><div id="l-pending"></div></div>
   </section>
   <section id="tab-mirror" class="hidden">
     <form id="f-mirror">
@@ -129,11 +134,24 @@
     <div id="l-bench"></div>
   </section>
 </main>
+<dialog id="d-replace" aria-labelledby="replace-title">
+  <form id="f-replace">
+    <h3 id="replace-title"></h3>
+    <p>Paste a fresh link to the same file. It is compared with what you already have, and the download only continues if they match.</p>
+    <label>New link<input name="url" type="url" placeholder="https://" required autocomplete="off"></label>
+    <div class="formerr" role="alert"></div>
+    <div class="row">
+      <button type="button" class="pick" id="replace-cancel">Cancel</button>
+      <button class="primary">Check and resume</button>
+    </div>
+  </form>
+</dialog>
 <script>
 "use strict";
-const m = location.hash.match(/t=([0-9a-f]+)/);
-if (m) { sessionStorage.setItem("gofetch-token", m[1]); history.replaceState(null, "", location.pathname); }
-const token = sessionStorage.getItem("gofetch-token") || "";
+const m = location.hash.match(/t=(\w+)/);
+if (m) { localStorage.setItem("gofetch-token", m[1]); history.replaceState(null, "", location.pathname); }
+const token = localStorage.getItem("gofetch-token") || "";
+let page = "";
 const speeds = {}; // id -> {done, at, bps}
 
 async function api(path, body) {
@@ -178,9 +196,12 @@ const statusLabel = (j) => j.status === "paused" && j.kind !== "download" ? "sto
 
 function actions(j) {
   const b = [];
-  if (j.status === "running") b.push(`<button data-act="pause" data-id="${j.id}">${j.kind === "download" ? "Pause" : "Stop"}</button>`);
-  if (j.kind === "download" && (j.status === "paused" || j.status === "error")) b.push(`<button data-act="resume" data-id="${j.id}">Resume</button>`);
-  if (j.status !== "running") b.push(`<button data-act="remove" data-id="${j.id}">Clear</button>`);
+  if (j.status === "running" && !j.external) b.push(`<button data-act="pause" data-id="${j.id}">${j.kind === "download" ? "Pause" : "Stop"}</button>`);
+  const unfinished = j.kind === "download" && j.taskPath && (j.status === "paused" || j.status === "error");
+  if (unfinished) b.push(`<button data-act="resume" data-id="${j.id}">Resume</button>
+    <button data-act="replace" data-id="${j.id}" data-name="${esc(base(j.output))}">Replace link</button>
+    <button class="danger" data-act="discard" data-id="${j.id}">Discard</button>`);
+  else if (j.status !== "running") b.push(`<button data-act="remove" data-id="${j.id}">Clear</button>`);
   return `<div class="actions">${b.join("")}</div>`;
 }
 
@@ -204,7 +225,7 @@ function downloadCard(j) {
     </div>
     ${segs ? `<div class="segs">${segs}</div><div class="seglegend">${n} part${n === 1 ? "" : "s"} · idle connections split the slowest part</div>` : ""}
     ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
-    <div class="path">${esc(j.output)}</div>
+    <div class="path">${esc(j.output)}${j.external ? " · running in another gofetch" : ""}</div>
     ${actions(j)}
   </div>`;
 }
@@ -237,18 +258,6 @@ function benchCard(j) {
   </div>`;
 }
 
-function pendingCard(p) {
-  const pct = p.total > 0 ? Math.min(100, p.done / p.total * 100) : 0;
-  return `<div class="card paused">
-    <div class="top"><div class="name">${esc(base(p.output))}</div><span class="pill paused">${pct.toFixed(1)}%</span></div>
-    <div class="url">${esc(p.url)}</div>
-    <div class="bar"><div style="width:${pct}%"></div></div>
-    <div class="stats"><span>${bytes(p.done)} / ${bytes(p.total)}</span><span>${esc(p.output)}</span></div>
-    <div class="actions"><button data-act="resume-task" data-task="${esc(p.taskPath)}">Resume</button>
-      <button class="danger" data-act="discard" data-task="${esc(p.taskPath)}">Discard</button></div>
-  </div>`;
-}
-
 const empty = { download: "No downloads yet. Paste a URL above.", mirror: "No mirrors yet.", bench: "No benchmarks yet. Paste a few mirror links for the same file." };
 const cards = { download: downloadCard, mirror: mirrorCard, bench: benchCard };
 
@@ -259,17 +268,18 @@ function render(state) {
     const running = jobs.filter(j => j.status === "running").length;
     document.getElementById("c-" + kind).textContent = running ? running : "";
   }
-  document.getElementById("pending-wrap").classList.toggle("hidden", !state.pending.length);
-  document.getElementById("l-pending").innerHTML = state.pending.map(pendingCard).join("");
 }
 
 async function poll() {
   const live = document.getElementById("live");
   try {
-    render(await api("/api/state"));
-    live.textContent = "connected"; live.classList.remove("off");
+    const state = await api("/api/state");
+    if (page && page !== state.page) return location.reload(); // gofetch was updated under this tab
+    page = state.page;
+    render(state);
+    live.textContent = state.updated ? `${state.updated} installed, restart gofetch to use it` : "connected"; live.classList.remove("off");
   } catch (e) {
-    live.textContent = token ? "gofetch is not running" : "open the link printed by `gofetch gui`";
+    live.textContent = e instanceof TypeError ? "gofetch is not running" : e.message;
     live.classList.add("off");
   }
   setTimeout(poll, 700);
@@ -313,14 +323,38 @@ document.querySelectorAll("button.pick").forEach(btn => {
 document.querySelector("main").addEventListener("click", async e => {
   const b = e.target.closest("button[data-act]");
   if (!b) return;
-  const { act, id, task } = b.dataset;
+  const { act, id } = b.dataset;
   try {
     if (act === "pause") await api(`/api/jobs/${id}/pause`, {});
     if (act === "remove") await api(`/api/jobs/${id}/remove`, {});
     if (act === "resume") await api("/api/resume", { id });
-    if (act === "resume-task") await api("/api/resume", { taskPath: task });
-    if (act === "discard" && confirm("Delete the downloaded parts of this file? This cannot be undone.")) await api("/api/discard", { taskPath: task });
+    if (act === "replace") openReplace(id, b.dataset.name);
+    if (act === "discard" && confirm("Delete the downloaded parts of this file? This cannot be undone.")) await api(`/api/jobs/${id}/discard`, {});
   } catch (ex) { alert(ex.message); }
+});
+
+const replaceDialog = document.getElementById("d-replace");
+const replaceForm = document.getElementById("f-replace");
+let replaceId = "";
+function openReplace(id, name) {
+  replaceId = id;
+  replaceForm.reset();
+  replaceForm.querySelector(".formerr").textContent = "";
+  document.getElementById("replace-title").textContent = "Replace link for " + name;
+  replaceDialog.showModal();
+}
+document.getElementById("replace-cancel").addEventListener("click", () => replaceDialog.close());
+replaceForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const id = replaceId, err = replaceForm.querySelector(".formerr"), btn = replaceForm.querySelector(".primary");
+  err.textContent = "";
+  btn.disabled = true; btn.textContent = "Checking…";
+  try {
+    await api(`/api/jobs/${id}/replace`, { url: replaceForm.elements.url.value });
+    if (replaceId === id) replaceDialog.close();
+  } catch (ex) {
+    if (replaceId === id) err.textContent = ex.message;
+  } finally { btn.disabled = false; btn.textContent = "Check and resume"; }
 });
 
 poll();

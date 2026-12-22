@@ -16,6 +16,7 @@ import (
 	"gofetch/internal/gui"
 	"gofetch/internal/mirror"
 	"gofetch/internal/tui"
+	"gofetch/internal/update"
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -27,6 +28,7 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		usage(stderr)
 		return 2
 	}
+	downloader.MigrateLegacyTasks()
 	switch args[0] {
 	case "get":
 		return runGet(ctx, args[1:], stdout, stderr)
@@ -40,6 +42,11 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return runClean(args[1:], stdout, stderr)
 	case "gui":
 		return runGUI(ctx, args[1:], stdout, stderr)
+	case "update":
+		return runUpdate(ctx, args[1:], stdout, stderr)
+	case "version", "--version":
+		fmt.Fprintf(stdout, "gofetch %s\n", update.Version)
+		return 0
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -122,7 +129,7 @@ func runResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintln(stderr, "usage: gofetch resume <download.task>")
 		return 2
 	}
-	taskPath := downloader.CleanPathInput(fs.Arg(0))
+	taskPath := downloader.FindTask(downloader.CleanPathInput(fs.Arg(0)))
 	client := downloader.New()
 	if tui.IsTerminal(stdout) {
 		task, err := downloader.LoadTask(taskPath)
@@ -211,14 +218,38 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 func runGUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gui", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", "127.0.0.1:0", "listen address")
+	addr := fs.String("addr", "", "listen address (default "+gui.DefaultAddr+")")
 	noOpen := fs.Bool("no-open", false, "do not open the browser")
+	noUpdate := fs.Bool("no-update", false, "do not install new releases in the background")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := gui.Run(ctx, *addr, !*noOpen, stdout); err != nil {
+	if err := gui.Run(ctx, *addr, !*noOpen, !*noUpdate, stdout); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	return 0
+}
+
+func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: gofetch update")
+		return 2
+	}
+	u, err := update.New()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	tag, err := u.Run(ctx)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if tag == "" {
+		fmt.Fprintf(stdout, "gofetch %s is up to date\n", update.Version)
+	} else {
+		fmt.Fprintf(stdout, "updated gofetch %s to %s\n", update.Version, tag)
 	}
 	return 0
 }
@@ -229,24 +260,22 @@ func runClean(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	root := downloader.TempRoot()
-	entries, err := os.ReadDir(root)
-	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
 	var count int
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".task") {
-			continue
-		}
-		count++
-		task, err := downloader.LoadTask(filepath.Join(root, e.Name()))
-		if err == nil {
+	for _, path := range downloader.TaskFiles() {
+		if task, err := downloader.LoadTask(path); err == nil {
+			if !task.Completed && downloader.IsRunning(task.Output) {
+				fmt.Fprintf(stdout, "skipping, still downloading: %s\n", task.URL)
+				continue
+			}
 			fmt.Fprintf(stdout, "removing: %s\n", task.URL)
 		}
+		if err := os.Remove(path); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		count++
 	}
-	if err := os.RemoveAll(root); err != nil {
+	if err := os.RemoveAll(downloader.TempRoot()); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -297,7 +326,9 @@ Commands:
   gofetch resume <download.task>
   gofetch bench <url...> [--samples N]
   gofetch clean
-  gofetch gui [--addr HOST:PORT] [--no-open]`)
+  gofetch gui [--addr HOST:PORT] [--no-open] [--no-update]
+  gofetch update
+  gofetch version`)
 }
 
 func interspersed(args []string) []string {
