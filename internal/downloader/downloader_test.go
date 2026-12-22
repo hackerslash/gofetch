@@ -86,8 +86,8 @@ func TestSegmentedDownload(t *testing.T) {
 	if _, err := os.Stat(out + ".parts"); !os.IsNotExist(err) {
 		t.Fatalf("parts directory should not be created next to output, err=%v", err)
 	}
-	if _, err := os.Stat(TaskPath(raw, out)); !os.IsNotExist(err) {
-		t.Fatalf("task file should be removed after success, err=%v", err)
+	if saved, err := LoadTask(TaskPath(raw, out)); err != nil || !saved.Completed {
+		t.Fatalf("finished download should stay on record, got %#v err=%v", saved, err)
 	}
 	if _, err := os.Stat(task.TempDir); !os.IsNotExist(err) {
 		t.Fatalf("temp dir should be removed after success, err=%v", err)

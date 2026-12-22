@@ -70,7 +70,6 @@ type tickMsg time.Time
 
 var (
 	accent       = lipgloss.Color("86")
-	accentDim    = lipgloss.Color("36")
 	ink          = lipgloss.Color("252")
 	muted        = lipgloss.Color("244")
 	subtle       = lipgloss.Color("238")

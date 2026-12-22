@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"gofetch/internal/update"
 )
 
 type ProbeInfo struct {
@@ -33,6 +35,9 @@ type Client struct {
 	HTTPClient *http.Client
 	UserAgent  string
 	Progress   ProgressFunc
+	// KeepUnfinished stops Download from overwriting partial data: it fails with ErrUnfinished
+	// when a task owns the data, and continues from the data when no task knows about it.
+	KeepUnfinished bool
 }
 
 type ByteRange struct {
@@ -56,7 +61,7 @@ type ProgressEvent struct {
 	Completed      bool
 }
 
-const defaultUserAgent = "gofetch/0.3.1 (+https://github.com/hackerslash/gofetch)"
+var defaultUserAgent = "gofetch/" + strings.TrimPrefix(update.Version, "v") + " (+https://github.com/hackerslash/gofetch)"
 
 func New() *Client {
 	return &Client{
@@ -256,19 +261,48 @@ func parseContentRangeTotal(v string) int64 {
 func (c *Client) Download(ctx context.Context, raw, output string, workers int) (*Task, error) {
 	cleaned := CleanPathInput(output)
 	folderDest := cleaned == "" || strings.HasSuffix(cleaned, "/") || IsExistingDir(cleaned)
-	output = ResolveOutput(raw, output)
+	output, err := filepath.Abs(ResolveOutput(raw, output))
+	if err != nil {
+		return nil, err
+	}
 	if workers < 1 {
 		workers = 1
 	}
 	probe, err := c.Probe(ctx, raw)
 	if err != nil {
+		taskPath := TaskPath(raw, output)
+		if _, statErr := os.Stat(taskPath); statErr != nil {
+			task := newTask(raw, output, workers, ProbeInfo{})
+			task.Ranges, task.Folder = nil, folderDest
+			saveFailure(ctx, taskPath, task, err)
+		}
 		return nil, err
 	}
 	if folderDest && probe.Filename != "" {
 		output = filepath.Join(filepath.Dir(output), probe.Filename)
 	}
-	task := newTask(raw, output, workers, probe)
+	unlock, err := lockOutput(output)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var task *Task
+	if c.KeepUnfinished {
+		if unfinishedAt(output, "") {
+			return nil, ErrUnfinished
+		}
+		// A finished entry means the user is downloading the file again on purpose.
+		if !completedAt(output) {
+			if task, err = c.adopt(ctx, raw, output, workers, probe); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if task == nil {
+		task = newTask(raw, output, workers, probe)
+	}
 	taskPath := TaskPath(raw, output)
+	supersede(raw, output, taskPath)
 	if err := SaveTask(taskPath, task); err != nil {
 		return nil, err
 	}
@@ -280,31 +314,71 @@ func (c *Client) Resume(ctx context.Context, taskPath string) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockOutput(task.Output)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock() }()
+	if task, err = LoadTask(taskPath); err != nil {
+		return nil, err
+	}
 	if task.Completed {
 		if _, err := os.Stat(task.Output); err == nil {
 			return task, nil
 		}
 		task.Completed = false
 	}
-	probe, err := c.Probe(ctx, task.URL)
-	if err != nil {
+	fail := func(err error) (*Task, error) {
+		saveFailure(ctx, taskPath, task, err)
 		return nil, err
 	}
-	if validatorsChanged(task, probe) {
-		for i := range task.Ranges {
-			_ = os.Remove(task.Ranges[i].PartPath)
-			task.Ranges[i].Done = false
-			task.Ranges[i].BytesWritten = 0
-		}
-		task.TotalSize = probe.TotalSize
-		task.AcceptRanges = probe.AcceptRanges
-		task.ETag = probe.ETag
-		task.LastModified = probe.LastModified
+	probe, err := c.Probe(ctx, task.URL)
+	if err != nil {
+		return fail(err)
 	}
+	changed := validatorsChanged(task, probe)
+	if changed && task.Progress() > 0 {
+		return fail(errors.New("the link now returns a different file, so the partial download was kept as it is: replace the link, or discard this download and start again"))
+	}
+	if len(task.Ranges) == 0 && task.Folder && probe.Filename != "" {
+		if out := filepath.Join(filepath.Dir(task.Output), probe.Filename); out != task.Output {
+			unlockNew, err := lockOutput(out)
+			if err != nil {
+				return fail(err)
+			}
+			unlock()
+			unlock = unlockNew
+			if unfinishedAt(out, taskPath) {
+				return fail(ErrUnfinished)
+			}
+			supersede(task.URL, out, taskPath)
+			task.Output = out
+		}
+	}
+	if changed || len(task.Ranges) == 0 {
+		fresh := newTask(task.URL, task.Output, task.Workers, probe)
+		fresh.CreatedAt = task.CreatedAt
+		task = fresh
+	}
+	if task.Recover && task.AcceptRanges {
+		if err := c.verifyRecovered(ctx, task); err != nil {
+			return fail(err)
+		}
+	}
+	task.Error = ""
 	if err := SaveTask(taskPath, task); err != nil {
 		return nil, err
 	}
 	return c.runTask(ctx, taskPath, task)
+}
+
+// saveFailure records why a download stopped. A cancelled context is a pause, not an error.
+func saveFailure(ctx context.Context, taskPath string, task *Task, err error) {
+	task.Error = ""
+	if ctx.Err() == nil {
+		task.Error = err.Error()
+	}
+	_ = SaveTask(taskPath, task)
 }
 
 func newTask(raw, output string, workers int, probe ProbeInfo) *Task {
@@ -345,10 +419,18 @@ func (c *Client) runTask(ctx context.Context, taskPath string, task *Task) (*Tas
 		return nil, errors.New("task has no ranges")
 	}
 	c.emitTaskProgress(taskPath, task)
-	if task.AcceptRanges && task.TotalSize > 0 && len(task.Ranges) > 1 {
-		return c.runSegmented(ctx, taskPath, task)
+	if task.Completed {
+		return task, nil
 	}
-	return c.runSingle(ctx, taskPath, task)
+	run := c.runSingle
+	if task.AcceptRanges && task.TotalSize > 0 && len(task.Ranges) > 1 {
+		run = c.runSegmented
+	}
+	done, err := run(ctx, taskPath, task)
+	if err != nil && !task.Completed {
+		saveFailure(ctx, taskPath, task, err)
+	}
+	return done, err
 }
 
 func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*Task, error) {
@@ -357,9 +439,11 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	}
 	rt := &task.Ranges[0]
 	var start int64
-	if rt.PartPath != "" && rt.PartPath != task.Output {
-		if st, err := os.Stat(rt.PartPath); err == nil && task.AcceptRanges {
-			start = st.Size()
+	if task.AcceptRanges {
+		_, start = task.Stored(*rt)
+	}
+	if rt.PartPath != task.Output {
+		if start > 0 {
 			if err := moveFile(rt.PartPath, task.Output); err != nil {
 				return nil, err
 			}
@@ -367,25 +451,24 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 			_ = os.Remove(rt.PartPath)
 		}
 		rt.PartPath = task.Output
-	} else if task.AcceptRanges {
-		start = rt.BytesWritten
-		if _, err := os.Stat(task.Output); err != nil {
-			start = 0
+	}
+	if start > 0 && start == task.TotalSize {
+		// Asking for the bytes after the last one would be answered with an error.
+		rt.BytesWritten, rt.Done = start, true
+		if err := os.Truncate(task.Output, start); err != nil {
+			return nil, err
 		}
+		return c.complete(taskPath, task)
 	}
 	mode := os.O_CREATE | os.O_WRONLY
 	if !task.AcceptRanges {
 		mode |= os.O_TRUNC
-		start = 0
-	}
-	if err := os.MkdirAll(filepath.Dir(rt.PartPath), 0o755); err != nil {
-		return nil, err
 	}
 	req, err := c.newRequest(ctx, http.MethodGet, task.URL, nil)
 	if err != nil {
 		return nil, err
 	}
-	if task.AcceptRanges && start > 0 {
+	if start > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
 	}
 	resp, err := c.httpClient().Do(req)
@@ -409,10 +492,15 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 			return nil, err
 		}
 	}
+	saved := time.Now()
 	writer := &progressWriter{
 		writer: out,
 		onWrite: func(n int64) {
 			rt.BytesWritten = start + n
+			if time.Since(saved) >= saveInterval {
+				_ = SaveTask(taskPath, task)
+				saved = time.Now()
+			}
 			c.emitProgress(taskPath, task, 0, *rt, false, false)
 		},
 	}
@@ -424,7 +512,6 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 	}
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = SaveTask(taskPath, task)
 		return nil, copyErr
 	}
 	if truncErr != nil {
@@ -434,16 +521,24 @@ func (c *Client) runSingle(ctx context.Context, taskPath string, task *Task) (*T
 		return nil, closeErr
 	}
 	rt.Done = true
+	return c.complete(taskPath, task)
+}
+
+func (c *Client) complete(taskPath string, task *Task) (*Task, error) {
 	task.Completed = true
-	c.emitProgress(taskPath, task, 0, *rt, true, true)
+	c.emitTaskProgress(taskPath, task)
 	if err := SaveTask(taskPath, task); err != nil {
 		return nil, err
 	}
-	return task, cleanupTask(taskPath, task)
+	cleanupParts(task)
+	return task, nil
 }
 
 // minSplit is the smallest half an idle worker will take over from a busy range.
 var minSplit int64 = 4 << 20
+
+// saveInterval bounds how much progress a killed process can lose.
+var saveInterval = time.Second
 
 var errRangeShrunk = errors.New("range shrunk")
 
@@ -453,7 +548,8 @@ type scheduler struct {
 	taskPath string
 	task     *Task
 	active   map[int]bool
-	pos      map[int]int64
+	pos      map[int]int64 // reserved, may run ahead of the disk
+	written  map[int]int64 // on disk, the only offset safe to save
 	err      error
 }
 
@@ -492,21 +588,13 @@ func (s *scheduler) next() int {
 func (s *scheduler) claim(i int) {
 	rt := s.task.Ranges[i]
 	s.active[i] = true
-	s.pos[i] = rt.Start
-	if rt.PartPath == s.task.Output {
-		if rt.BytesWritten > 0 && rt.BytesWritten <= rt.End-rt.Start+1 {
-			s.pos[i] += rt.BytesWritten
-		}
-		return
-	}
-	if st, err := os.Stat(rt.PartPath); err == nil && st.Size() <= rt.End-rt.Start+1 {
-		s.pos[i] += st.Size()
-	}
+	s.pos[i] = rt.Start + rt.BytesWritten
+	s.written[i] = s.pos[i]
 }
 
 func (s *scheduler) syncBytesWrittenLocked() {
 	for i := range s.task.Ranges {
-		if p, ok := s.pos[i]; ok && !s.task.Ranges[i].Done {
+		if p, ok := s.written[i]; ok && !s.task.Ranges[i].Done {
 			s.task.Ranges[i].BytesWritten = p - s.task.Ranges[i].Start
 		}
 	}
@@ -533,43 +621,21 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 	if err := os.MkdirAll(filepath.Dir(task.Output), 0o755); err != nil && filepath.Dir(task.Output) != "." {
 		return nil, err
 	}
-	outputExisted := true
-	if st, err := os.Stat(task.Output); err != nil || st.Size() == 0 {
-		outputExisted = false
-	}
 	for i := range task.Ranges {
 		rt := &task.Ranges[i]
 		need := rt.End - rt.Start + 1
-		if rt.PartPath != "" && rt.PartPath != task.Output {
-			st, err := os.Stat(rt.PartPath)
-			if err != nil {
-				rt.Done = false
-				rt.BytesWritten = 0
-			} else {
+		_, have := task.Stored(*rt)
+		if rt.PartPath != task.Output {
+			if have > 0 {
 				if err := copyPartIntoOutput(rt.PartPath, task.Output, rt.Start, need); err != nil {
 					return nil, err
 				}
 				_ = os.Remove(rt.PartPath)
-				rt.BytesWritten = st.Size()
-				if rt.BytesWritten > need {
-					rt.BytesWritten = need
-				}
-				rt.Done = rt.BytesWritten >= need
-				outputExisted = true
 			}
 			rt.PartPath = task.Output
-			continue
 		}
-		rt.PartPath = task.Output
-		if !outputExisted {
-			rt.Done = false
-			rt.BytesWritten = 0
-		} else if rt.Done {
-			if st, err := os.Stat(task.Output); err != nil || st.Size() < rt.End+1 {
-				rt.Done = false
-				rt.BytesWritten = 0
-			}
-		}
+		rt.BytesWritten = have
+		rt.Done = have == need
 	}
 	if out, err := os.OpenFile(task.Output, os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
 		return nil, err
@@ -582,7 +648,7 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 			return nil, err
 		}
 	}
-	s := &scheduler{c: c, taskPath: taskPath, task: task, active: map[int]bool{}, pos: map[int]int64{}}
+	s := &scheduler{c: c, taskPath: taskPath, task: task, active: map[int]bool{}, pos: map[int]int64{}, written: map[int]int64{}}
 	workers := task.Workers
 	if workers < 1 {
 		workers = 1
@@ -617,24 +683,36 @@ func (c *Client) runSegmented(ctx context.Context, taskPath string, task *Task) 
 			}
 		}()
 	}
+	stopSaving := make(chan struct{})
+	var saver sync.WaitGroup
+	saver.Go(func() {
+		tick := time.NewTicker(saveInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stopSaving:
+				return
+			case <-tick.C:
+				s.mu.Lock()
+				s.syncBytesWrittenLocked()
+				_ = SaveTask(taskPath, task)
+				s.mu.Unlock()
+			}
+		}
+	})
 	wg.Wait()
+	close(stopSaving)
+	saver.Wait()
 	s.mu.Lock()
 	s.syncBytesWrittenLocked()
 	s.mu.Unlock()
 	if s.err != nil {
-		_ = SaveTask(taskPath, task)
 		return nil, s.err
 	}
 	if err := ctx.Err(); err != nil {
-		_ = SaveTask(taskPath, task)
 		return nil, err
 	}
-	task.Completed = true
-	c.emitTaskProgress(taskPath, task)
-	if err := SaveTask(taskPath, task); err != nil {
-		return nil, err
-	}
-	return task, cleanupTask(taskPath, task)
+	return c.complete(taskPath, task)
 }
 
 func (c *Client) downloadRange(ctx context.Context, s *scheduler, idx int) error {
@@ -694,6 +772,9 @@ func (w *rangeWriter) Write(p []byte) (int, error) {
 	n, snap := w.s.reserve(w.idx, int64(len(p)))
 	written, err := w.f.WriteAt(p[:n], w.off)
 	w.off += int64(written)
+	w.s.mu.Lock()
+	w.s.written[w.idx] = w.off
+	w.s.mu.Unlock()
 	if written > 0 {
 		w.c.emitProgress(w.s.taskPath, w.s.task, w.idx, snap, false, false)
 	}
@@ -806,7 +887,7 @@ func moveFile(src, dst string) error {
 	return os.Remove(src)
 }
 
-func cleanupTask(taskPath string, task *Task) error {
+func cleanupParts(task *Task) {
 	for _, rt := range task.Ranges {
 		if rt.PartPath != "" && rt.PartPath != task.Output {
 			_ = os.Remove(rt.PartPath)
@@ -815,7 +896,4 @@ func cleanupTask(taskPath string, task *Task) error {
 	if task.TempDir != "" {
 		_ = os.RemoveAll(task.TempDir)
 	}
-	_ = os.Remove(taskPath)
-	_ = os.Remove(TempRoot())
-	return nil
 }

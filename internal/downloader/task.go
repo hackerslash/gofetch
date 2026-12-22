@@ -25,6 +25,9 @@ type Task struct {
 	TempDir      string      `json:"temp_dir"`
 	Ranges       []RangeTask `json:"ranges"`
 	Completed    bool        `json:"completed"`
+	Error        string      `json:"error,omitempty"`
+	Folder       bool        `json:"folder,omitempty"`  // Output's name is a guess until the server answers
+	Recover      bool        `json:"recover,omitempty"` // BytesWritten is not trustworthy, see estimateWritten
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
 }
@@ -37,12 +40,8 @@ type RangeTask struct {
 	BytesWritten int64  `json:"bytes_written"`
 }
 
-func DefaultTaskPath(output string) string {
-	return TaskPath("", output)
-}
-
 func TaskPath(raw, output string) string {
-	return filepath.Join(TempRoot(), taskKey(raw, output)+".task")
+	return filepath.Join(TaskDir(), taskKey(raw, output)+".task")
 }
 
 // CleanPathInput undoes shell-style quoting and expands ~ in a typed path.
@@ -100,6 +99,7 @@ func TempDir(raw, output string) string {
 	return filepath.Join(dir, ".gofetch-"+taskKey(raw, resolved))
 }
 
+// TempRoot is where v0.3.1 and earlier kept task files.
 func TempRoot() string {
 	return filepath.Join(os.TempDir(), "gofetch")
 }
@@ -138,6 +138,19 @@ func LoadTask(path string) (*Task, error) {
 			task.TempDir = expected
 		}
 	}
+	// Older versions stored the output as typed, which only works from the same directory.
+	if !filepath.IsAbs(task.Output) && strings.HasPrefix(filepath.Base(task.TempDir), ".gofetch-") {
+		abs := filepath.Join(filepath.Dir(task.TempDir), filepath.Base(task.Output))
+		for i := range task.Ranges {
+			if task.Ranges[i].PartPath == task.Output {
+				task.Ranges[i].PartPath = abs
+			}
+		}
+		task.Output = abs
+	}
+	if task.Recover {
+		estimateWritten(&task)
+	}
 	return &task, nil
 }
 
@@ -146,23 +159,7 @@ func SaveTask(path string, task *Task) error {
 	if task.CreatedAt.IsZero() {
 		task.CreatedAt = task.UpdatedAt
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil && filepath.Dir(path) != "." {
-		return err
-	}
-	data, err := json.MarshalIndent(task, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		if merr := os.MkdirAll(filepath.Dir(path), 0o755); merr != nil && filepath.Dir(path) != "." {
-			return merr
-		}
-		if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-			return err
-		}
-	}
-	return os.Rename(tmp, path)
+	return writeTask(path, task)
 }
 
 func validatorsChanged(task *Task, probe ProbeInfo) bool {
